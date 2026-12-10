@@ -1,15 +1,10 @@
 import type { Database, Specs } from './types.ts';
+import { catalogChoiceLists, isCatalogChoiceKey, parseMillimetres, type CatalogOption } from './catalog-choices.ts';
 
-export type CatalogOption = string | number;
-const defaults: Record<string, CatalogOption[]> = {
-  socket: ['AM5', 'AM4', 'LGA1851', 'LGA1700', 'LGA1200', 'LGA1151', 'sTR5', 'sTRX4', 'TR4', 'SP5', 'SP3'],
-  formFactor: ['ATX', 'Micro-ATX', 'Mini-ITX', 'E-ATX'],
-  memoryType: ['DDR5', 'DDR4', 'DDR3', 'DDR2', 'DDR', 'LPDDR5', 'LPDDR4'],
-  supportedOS: ['Windows 11', 'Windows 10', 'Windows Server 2025', 'Ubuntu', 'Debian', 'Red Hat Enterprise Linux', 'Linux', 'macOS'],
-  m2Lengths: [30, 42, 60, 80, 110],
+export type { CatalogOption } from './catalog-choices.ts';
+const fixedSuggestions: Record<string, CatalogOption[]> = {
   driveSizes: ['2.5', '3.5', 'M.2'],
   interfaces: ['SATA', 'NVMe', 'SAS'],
-  bifurcationModes: ['x16', 'x8', 'x4', 'x2', 'x1', 'x8/x8', 'x8/x4/x4', 'x4/x8/x4', 'x4/x4/x8', 'x4/x4/x4/x4', 'x4/x4', 'x4/x2/x2', 'x2/x2/x2/x2', 'x2/x2', 'x1/x1/x1/x1', 'x1/x1'],
 };
 const aliases: Record<string, string> = { supportsSockets: 'socket', supportedForms: 'formFactor', m2Length: 'm2Lengths', driveSize: 'driveSizes', driveInterface: 'interfaces', bifurcationMode: 'bifurcationModes' };
 function text(value: unknown): string | undefined {
@@ -29,22 +24,13 @@ export function normalizeCatalogValue(value: unknown, preferred: readonly unknow
   return match === undefined ? normalized : String(match).trim();
 }
 
-function millimetres(value: unknown): number | undefined {
-  if (value === null || value === undefined || value === '') return undefined;
-  if (typeof value === 'string' && !value.trim()) return undefined;
-  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+(?:\.0+)?$/.test(value.trim()))) throw TypeError('Use whole millimetre values from 0 to 10,000.');
-  const number = Number(value);
-  if (!Number.isInteger(number) || number < 0 || number > 10000) throw RangeError('Use whole millimetre values from 0 to 10,000.');
-  return number;
-}
-
 export function normalizeCatalogValues(value: unknown, preferred?: readonly unknown[], options?: { numeric?: false }): string[];
 export function normalizeCatalogValues(value: unknown, preferred: readonly unknown[], options: { numeric: true }): number[];
 export function normalizeCatalogValues(value: unknown, preferred: readonly unknown[], options: { numeric: boolean }): CatalogOption[];
 export function normalizeCatalogValues(value: unknown, preferred: readonly unknown[] = [], options: { numeric?: boolean } = {}): CatalogOption[] {
   const result: CatalogOption[] = [], seen = new Set<string>();
   for (const item of entries(value)) {
-    const normalized = options.numeric ? millimetres(item) : normalizeCatalogValue(item, preferred);
+    const normalized = options.numeric ? parseMillimetres(item) : normalizeCatalogValue(item, preferred);
     if (normalized === undefined) continue;
     const key = String(normalized).toLowerCase();
     if (!seen.has(key)) { seen.add(key); result.push(normalized); }
@@ -69,10 +55,12 @@ export function catalogComponentArrayRule(specs: Specs): true | string {
   return true;
 }
 
-export function catalogSuggestions(db: Pick<Database, 'components'>, field: 'm2Lengths' | 'm2Length'): number[];
-export function catalogSuggestions(db: Pick<Database, 'components'>, field: string): CatalogOption[];
-export function catalogSuggestions(db: Pick<Database, 'components'>, field: string): CatalogOption[] {
-  const vocabulary = aliases[field] || field, values: unknown[] = [];
+type SuggestionSource = Pick<Database, 'components' | 'catalogChoices'>;
+export function catalogSuggestions(db: SuggestionSource, field: 'm2Lengths' | 'm2Length'): number[];
+export function catalogSuggestions(db: SuggestionSource, field: string): CatalogOption[];
+export function catalogSuggestions(db: SuggestionSource, field: string): CatalogOption[] {
+  const vocabulary = Object.hasOwn(aliases, field) ? aliases[field]! : field;
+  const values: unknown[] = [];
   for (const component of db.components) {
     const specs = component.specs;
     if (field === 'manufacturer') values.push(component.manufacturer);
@@ -85,6 +73,9 @@ export function catalogSuggestions(db: Pick<Database, 'components'>, field: stri
     else if (vocabulary === 'bifurcationModes') values.push(specs.bifurcationMode, ...(specs.slots || []).flatMap(slot => slot.bifurcationModes || []));
     else values.push(...entries((specs as Record<string, unknown>)[field]));
   }
-  // Catalogue values precede defaults: the first stored spelling remains the preferred spelling.
-  return normalizeCatalogValues([...values, ...defaults[vocabulary] || []], [], { numeric: vocabulary === 'm2Lengths' });
+  const suggested = isCatalogChoiceKey(vocabulary)
+    ? db.catalogChoices?.[vocabulary] ?? catalogChoiceLists[vocabulary].defaults
+    : Object.hasOwn(fixedSuggestions, vocabulary) ? fixedSuggestions[vocabulary]! : [];
+  // Recorded values keep their spelling and remain selectable when defaults change.
+  return normalizeCatalogValues([...values, ...suggested], [], { numeric: vocabulary === 'm2Lengths' });
 }

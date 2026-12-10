@@ -38,7 +38,9 @@ export function patchMissing(c:Component,patch:Record<string,unknown>,db:Pick<Da
   if(isMissing(value))throw Error(`Provide a value for ${f.label}.`);
   if(!isMissing(fieldValue(c,key)))continue;
   if(f.kind==='number'&&(typeof value!=='number'||!Number.isFinite(value)||value<0)||f.kind==='text'&&typeof value!=='string'||f.kind==='array'&&(!Array.isArray(value)||value.some(v=>typeof v!=='string'))||f.kind==='boolean'&&typeof value!=='boolean')throw Error(`Invalid value for ${f.label}.`);
-  if(f.kind==='array')value=normalizeCatalogValues(value,catalogSuggestions(db,key));else if(f.kind==='text'&&!['source','model'].includes(key))value=normalizeCatalogValue(value,catalogSuggestions(db,key));
+  // Enrichment and research normalize against the recorded catalog and built-ins.
+  const recordedCatalog={components:db.components};
+  if(f.kind==='array')value=normalizeCatalogValues(value,catalogSuggestions(recordedCatalog,key));else if(f.kind==='text'&&!['source','model'].includes(key))value=normalizeCatalogValue(value,catalogSuggestions(recordedCatalog,key));
   if(isMissing(value))throw Error(`Provide a value for ${f.label}.`);
   if(f.choices&&!f.choices.includes(String(value)))throw Error(`Unsupported ${f.label}.`);
   if(['manufacturer','source','model','family'].includes(key))result[key as 'manufacturer'|'source'|'model'|'family']=String(value).trim();else (result.specs as Record<string,unknown>)[key]=value;

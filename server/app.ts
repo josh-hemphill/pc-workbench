@@ -11,6 +11,7 @@ import express from 'express';
 import {bulkSchema,bulkToken,buildBulkCandidate} from './bulk-records.ts';
 import {EnrichmentQueue,type ProductFetcher} from './enrichment.ts';
 import {patchMissing} from '../shared/catalog-quality.ts';
+import {catalogChoiceKeySchema} from '../shared/catalog-choices.ts';
 import {z} from 'zod';
 import {resolveRuntimeConfig} from './runtime-config.ts';
 import type { RuntimeConfig } from './runtime-config.ts';
@@ -90,6 +91,16 @@ app.put('/api/transition-plans/:id',(req,res)=>{const expected=expectedSettingsR
 app.delete('/api/transition-plans/:id',(req,res)=>{const expected=expectedSettingsRevision(req,res,'the plan');if(expected===undefined)return;store.deletePlan(req.params.id,expected);res.json({ok:true});});
 app.use('/api',(req,res,next)=>{const json=res.json.bind(res),send=res.send.bind(res);res.json=((body:unknown)=>{res.setHeader('X-Workspace-Revision',store.revision);return json(body);}) as typeof res.json;res.send=((body:unknown)=>{res.setHeader('X-Workspace-Revision',store.revision);return send(body);}) as typeof res.send;const protectedEdit=!['GET','HEAD','OPTIONS'].includes(req.method)&&!['/restore/preview','/bulk/preview','/import/preview','/catalog/merge/preview','/catalog/identify/preview','/inspection/preview','/catalog/research/export','/catalog/research/preview'].includes(req.path);if(protectedEdit)store.assertWritable();if(protectedEdit){if(!req.headers['if-match'])return res.status(428).json({error:'Read the workspace revision and send it in If-Match before editing.'});if(req.headers['if-match']!==store.revision)return res.status(409).json({error:'Workspace changed. Reload before saving.'});}next();});
 app.get('/api/inventory-archive',(_req,res)=>{res.setHeader('Cache-Control','no-store');res.json({records:store.archivedInventory()});});
+app.get('/api/catalog/choices',(_req,res)=>{
+ res.setHeader('Cache-Control','no-store');
+ res.json({choices:store.db.catalogChoices??{},revision:store.revision});
+});
+app.put('/api/catalog/choices/:list',(req,res)=>{
+ const key=catalogChoiceKeySchema.parse(req.params.list);
+ const {values}=z.strictObject({values:z.unknown()}).parse(req.body);
+ store.saveCatalogChoice(key,values);
+ res.json({choices:store.db.catalogChoices??{},revision:store.revision});
+});
 app.post('/api/inspection/preview',(req,res)=>{const result=store.previewInspection(req.body);res.json({...result.preview,token:result.token});});
 app.post('/api/inspection/apply',(req,res)=>{const input=z.object({input:inspectionInputSchema,token:z.string().length(64)}).strict().parse(req.body);res.json(store.saveInspection(input.input,input.token));});
 app.post('/api/catalog/identify/preview',(req,res)=>{const result=store.previewIdentification(req.body);res.json({...result.preview,token:result.token});});
@@ -122,7 +133,7 @@ app.post('/api/inventory/:id/adjust',(req,res)=>{const stock=store.db.inventory.
 app.post('/api/inventory/:id/transfer',(req,res)=>{const stock=store.db.inventory.find(s=>s.id===req.params.id);if(!stock)return res.status(404).json({error:'Stock record not found'});const {source,target}=transferBulkStock(stock,req.body,store.db);store.replace('inventory',[...store.db.inventory.map(s=>s.id===source.id?source:s),target]);res.json({source,target});});
 app.get('/api/export/:collection',(req,res)=>{const c=req.params.collection as Collection;if(!collections.includes(c))return res.status(404).json({error:'Unknown collection'});res.type('text/csv').attachment(`${c}.csv`).send(encodeCSV(c,store.db[c],req.query.spreadsheet==='true'));});
 app.get('/api/backup',(_req,res)=>res.attachment('bench-backup.json').json(store.backup()));
-app.post('/api/restore/preview',(req,res)=>{const db=store.validateBackup(req.body.backup);res.json({counts:Object.fromEntries(collections.map(c=>[c,db[c].length])),revision:store.revision,transitionPlans:(req.body.backup.transitionPlans||[]).length,archivedInventory:(req.body.backup.archivedInventory||[]).length,backupRevision:store.backupRevision});});
+app.post('/api/restore/preview',(req,res)=>{const db=store.validateBackup(req.body.backup);res.json({counts:Object.fromEntries(collections.map(c=>[c,db[c].length])),revision:store.revision,transitionPlans:(req.body.backup.transitionPlans||[]).length,archivedInventory:(req.body.backup.archivedInventory||[]).length,catalogChoiceLists:Object.keys(db.catalogChoices??{}).length,backupRevision:store.backupRevision});});
 app.post('/api/restore',(req,res)=>{if(req.body.backupRevision!==undefined&&req.body.backupRevision!==store.backupRevision)return res.status(409).json({error:'Workspace plans or drafts changed. Preview the restore again.'});const backupFile=store.restore(req.body.backup);res.json({restored:true,backupFile,revision:store.revision});});
 app.post('/api/inventory/batch',(req,res)=>{if(!Array.isArray(req.body.records)||!req.body.records.length||req.body.records.length>1000)throw Error('Receive 1–1,000 stock records at a time.');const next=structuredClone(store.db);for(const input of req.body.records){if(next.inventory.some(s=>s.id===input.id))throw Error('Batch receipt requires new stock IDs.');next.inventory.push(saveStockRecord(input,next));}store.replace('inventory',next.inventory);res.json({received:req.body.records.length});});
 app.post('/api/:collection/import',(req,res)=>{const c=req.params.collection as Collection;if(!collections.includes(c))return res.status(404).json({error:'Unknown collection'});if(typeof req.body.csv!=='string')return res.status(400).json({error:'CSV text required'});const rows=decodeCSV(c,req.body.csv,store.db.components,store.db.pcs) as {id:string}[];const merged=new Map((store.db[c] as {id:string}[]).map(r=>[r.id,r]));for(const row of rows)merged.set(row.id,prepareImportedRecord(c,row,store.db) as {id:string});store.replace(c,[...merged.values()]);res.json({imported:rows.length});});

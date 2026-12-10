@@ -1,0 +1,255 @@
+"""Check hardware choice settings and editors against an isolated, built Workbench.
+
+Requires Node 26, Python Playwright and Chromium. BENCH_TEST_NODE and
+BENCH_TEST_CHROMIUM override executable discovery.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+from urllib.request import urlopen
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def select(page, field, title):
+    field.press('Enter')
+    page.get_by_role('option', name=title, exact=True).click()
+
+
+def reject_dialog(page, action, message):
+    seen = []
+
+    def reject(dialog):
+        seen.append(dialog.message)
+        dialog.dismiss()
+
+    page.once('dialog', reject)
+    action()
+    assert seen == [message], seen
+
+
+def assert_native_close_denied(page):
+    assert page.evaluate('window.__pcWorkbenchCanClose()') is False
+
+
+root = Path(__file__).resolve().parents[2]
+with tempfile.TemporaryDirectory(prefix='catalog-choices-browser-') as directory:
+    work = Path(directory)
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    base = f'http://127.0.0.1:{port}'
+    config = work / 'config.json'
+    config.write_text(json.dumps({'version': 1, 'dataDir': str(work / 'data'), 'port': port}))
+    env = dict(os.environ, BENCH_CONFIG_FILE=str(config), BENCH_USER_SETTINGS_FILE=str(work / 'user.json'),
+               BENCH_CACHE_DIR=str(work / 'cache'), BENCH_DATA_DIR=str(work / 'data'), PORT=str(port))
+    server = subprocess.Popen([os.environ.get('BENCH_TEST_NODE') or shutil.which('node'), '.standalone/server.cjs'],
+                              cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def read(path):
+        with urlopen(base + path, timeout=5) as response:
+            return json.load(response)
+
+    try:
+        for _ in range(100):
+            try:
+                initial = read('/api/state')
+                break
+            except OSError:
+                if server.poll() is not None:
+                    raise RuntimeError('Workbench stopped during startup')
+                time.sleep(.1)
+        else:
+            raise RuntimeError('Workbench did not start')
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(executable_path=os.environ.get('BENCH_TEST_CHROMIUM') or shutil.which('chromium'),
+                                                 headless=True, args=['--no-sandbox'])
+            primary = browser.new_page(viewport={'width': 1450, 'height': 1050})
+            secondary = browser.new_page(viewport={'width': 390, 'height': 844})
+            errors = []
+            for page in (primary, secondary):
+                page.set_default_timeout(10000)
+                page.on('pageerror', lambda error: errors.append(str(error)))
+
+            def settings(page):
+                page.goto(base + '/#/settings')
+                section = page.get_by_role('region', name='Hardware choice lists')
+                expect(section.get_by_role('heading', name='Hardware choice lists')).to_be_visible()
+                return section, section.get_by_label('Choice list', exact=True), section.get_by_label('Suggested values', exact=True)
+
+            def save(section, title):
+                section.get_by_role('button', name='Save choices', exact=True).click()
+                expect(section.get_by_role('status').get_by_text(f'{title} saved.', exact=True)).to_be_visible()
+
+            section, list_field, entry = settings(primary)
+            examples = [('Memory types', 'Future DDR', 'memoryType', ['Future DDR']),
+                        ('Motherboard form factors', 'Future Board Form', 'formFactor', ['Future Board Form']),
+                        ('Supported operating systems', 'Future OS', 'supportedOS', ['Future OS']),
+                        ('M.2 lengths (mm)', '96\n105', 'm2Lengths', [96, 105]),
+                        ('PCIe bifurcation modes', 'x2/x2/x4', 'bifurcationModes', ['x2/x2/x4'])]
+            for title, value, key, expected in examples:
+                select(primary, list_field, title)
+                if key == 'm2Lengths':
+                    entry.fill('96.5')
+                    section.get_by_role('button', name='Save choices').press('Enter')
+                    expect(section.get_by_text(re.compile('Use whole millimetres'))).to_be_visible()
+                    expect(entry).to_be_focused()
+                entry.fill(value)
+                save(section, title)
+                assert read('/api/catalog/choices')['choices'][key] == expected
+            select(primary, list_field, 'CPU sockets')
+            other, _, other_entry = settings(secondary)
+
+            entry.fill('Test socket\ntest socket')
+            section.get_by_role('button', name='Save choices').click()
+            expect(section.get_by_role('alert').get_by_text('CPU sockets: Duplicate value “test socket”.', exact=True)).to_be_visible()
+            expect(entry).to_be_focused()
+            reject_dialog(primary, lambda: select(primary, list_field, 'Memory types'), 'Discard unsaved hardware choice changes?')
+            expect(entry).to_have_value('Test socket\ntest socket')
+            reject_dialog(primary, lambda: primary.get_by_role('button', name='Component catalog', exact=True).click(), 'Discard unsaved settings?')
+            expect(primary).to_have_url(base + '/#/settings')
+            reject_dialog(primary, lambda: assert_native_close_denied(primary), 'Discard unsaved changes and close PC Workbench?')
+            assert primary.evaluate("""() => {
+                const event = new Event('beforeunload', { cancelable: true });
+                window.dispatchEvent(event);
+                return event.defaultPrevented;
+            }""")
+            expect(entry).to_have_value('Test socket\ntest socket')
+            section.get_by_role('button', name='Discard changes').click()
+            expect(entry).to_have_value(re.compile('AM5'))
+            assert primary.evaluate('window.__pcWorkbenchCanClose()') is True
+            entry.fill('Unsaved Socket')
+            primary.once('dialog', lambda prompt: prompt.accept())
+            primary.get_by_role('button', name='Component catalog', exact=True).click()
+            expect(primary).to_have_url(base + '/#/catalog/components')
+            assert 'socket' not in read('/api/catalog/choices')['choices']
+            section, list_field, entry = settings(primary)
+            expect(entry).to_have_value(re.compile('AM5'))
+
+            entry.fill('Temporary Socket')
+            socket_api = '**/api/catalog/choices/socket'
+            primary.route(socket_api, lambda route: route.fulfill(status=500, json={'error': 'Temporary test failure.'}))
+            section.get_by_role('button', name='Save choices').click()
+            expect(section.get_by_role('alert').get_by_text('Temporary test failure.')).to_be_visible()
+            expect(entry).to_have_value('Temporary Socket')
+            primary.unroute(socket_api)
+            other_entry.fill('Future Socket')
+            save(section, 'CPU sockets')
+            other.get_by_role('button', name='Save choices').click()
+            expect(other.get_by_text('The workspace changed after you opened this list. Your edits are still here.')).to_be_visible()
+            expect(other.get_by_role('alert').filter(has_text='The workspace changed')).to_be_focused()
+            expect(other_entry).to_have_value('Future Socket')
+            expect(other.get_by_role('button', name='Save choices')).to_be_disabled()
+            other.get_by_role('button', name='Review current choices').click()
+            expect(other.get_by_label('Current saved values')).to_have_value('Temporary Socket')
+            expect(other.get_by_label('Current saved values')).to_be_focused()
+            assert other.evaluate('(section) => section.scrollWidth <= section.clientWidth')
+            other.get_by_role('button', name='Keep my edits').click()
+            assert read('/api/catalog/choices')['choices']['socket'] == ['Temporary Socket']
+            save(other, 'CPU sockets')
+            assert read('/api/catalog/choices')['choices'] == {key: expected for _, _, key, expected in examples} | {'socket': ['Future Socket']}
+
+            entry.fill('Discarded Socket')
+            section.get_by_role('button', name='Save choices').click()
+            expect(section.get_by_role('button', name='Review current choices')).to_be_visible()
+            section.get_by_role('button', name='Review current choices').click()
+            expect(section.get_by_label('Current saved values')).to_have_value('Future Socket')
+            section.get_by_role('button', name='Use current choices').click()
+            expect(entry).to_have_value('Future Socket')
+            expect(section.get_by_role('button', name='Save choices')).to_be_disabled()
+            secondary.set_viewport_size({'width': 1450, 'height': 1050})
+
+            def route_to(hash_value):
+                secondary.evaluate('(route) => location.hash = route', hash_value)
+                expect(secondary).to_have_url(base + '/' + hash_value)
+
+            def editor(record):
+                route_to(f'#/catalog/components?edit=component&record={record}')
+                dialog = secondary.get_by_role('dialog')
+                expect(dialog).to_be_visible()
+                return dialog
+
+            def close_editor(dialog):
+                def accept(prompt):
+                    prompt.accept()
+
+                secondary.on('dialog', accept)
+                try:
+                    dialog.get_by_role('button', name='Cancel', exact=True).click()
+                    expect(dialog).not_to_be_visible()
+                finally:
+                    secondary.remove_listener('dialog', accept)
+
+            for record, label in [('cpu', 'CPU socket'), ('board-atx', 'CPU socket'), ('cooler', 'Supported sockets')]:
+                dialog = editor(record)
+                if record == 'cooler':
+                    dialog.get_by_role('tab', name='Physical', exact=True).click()
+                field = dialog.get_by_label(label, exact=True)
+                field.fill('Future')
+                secondary.get_by_role('option', name='Future Socket', exact=True).click()
+                if label == 'CPU socket':
+                    expect(field).to_have_value('Future Socket')
+                else:
+                    expect(dialog.get_by_text('Future Socket', exact=True)).to_be_visible()
+                close_editor(dialog)
+            dialog = editor('board-atx')
+            board_form = dialog.get_by_label('Form factor', exact=True)
+            board_form.fill('Future Board')
+            secondary.get_by_role('option', name='Future Board Form', exact=True).click()
+            expect(board_form).to_have_value('Future Board Form')
+            close_editor(dialog)
+            dialog = editor('psu')
+            psu_form = dialog.get_by_label('PSU form factor', exact=True)
+            psu_form.fill('')
+            psu_form.press('ArrowDown')
+            expect(secondary.get_by_role('option', name='ATX', exact=True)).to_be_visible()
+            expect(secondary.get_by_role('option', name='Future Board Form', exact=True)).to_have_count(0)
+            psu_form.press('Escape')
+            close_editor(dialog)
+            assert read('/api/state')['components'] == initial['components']
+
+            pc_id = initial['pcs'][0]['id']
+            route_to(f'#/pcs/{pc_id}/inspection')
+            inspection = secondary.get_by_role('region', name='PC inspection')
+            inspection.get_by_role('button', name='Record a found part').click()
+            inspection.get_by_role('button', name='Create catalog model').click()
+            select(secondary, inspection.get_by_label('Category', exact=True), 'CPU')
+            field = inspection.get_by_label('CPU socket', exact=True)
+            field.fill('Future')
+            secondary.get_by_role('option', name='Future Socket', exact=True).click()
+            expect(field).to_have_value('Future Socket')
+            secondary.once('dialog', lambda prompt: prompt.accept())
+            route_to('#/settings')
+            expect(other_entry).to_have_value('Future Socket')
+            other.get_by_role('button', name='Restore built-in choices').click()
+            assert read('/api/catalog/choices')['choices']['socket'] == ['Future Socket']
+            save(other, 'CPU sockets')
+            assert 'socket' not in read('/api/catalog/choices')['choices']
+            expect(other_entry).to_have_value(re.compile('AM5'))
+
+            dialog = editor('cpu')
+            field = dialog.get_by_label('CPU socket', exact=True)
+            field.fill('Temporary Socket')
+            expect(secondary.get_by_role('option', name='Temporary Socket', exact=True)).to_have_count(0)
+            field.press('Enter')
+            dialog.get_by_role('button', name='Save component', exact=True).click()
+            expect(dialog).not_to_be_visible()
+            assert next(record for record in read('/api/state')['components'] if record['id'] == 'cpu')['specs']['socket'] == 'Temporary Socket'
+            dialog = editor('cooler')
+            dialog.get_by_role('tab', name='Physical', exact=True).click()
+            dialog.get_by_label('Supported sockets', exact=True).fill('Temporary')
+            expect(secondary.get_by_role('option', name='Temporary Socket', exact=True)).to_be_visible()
+            close_editor(dialog)
+            assert not errors, errors
+            browser.close()
+        print('PASS six choice lists, validation/focus, navigation and close hooks, two-session recovery, catalog and inspection suggestions, and reset.')
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
