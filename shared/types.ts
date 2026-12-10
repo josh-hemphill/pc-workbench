@@ -83,6 +83,7 @@ export interface StockRecord {
   allocations: StockAllocation[]; history: StockEvent[];
 }
 export interface Database { requirementsSets:RequirementsSet[];installationLocations:InstallationLocation[]; components: Component[]; systems: System[]; configurations: Configuration[]; pcs: InventoryPC[]; inventory: StockRecord[]; catalogChoices?:CatalogChoices }
+export interface WorkspaceState extends Database { revision:string; recoveryRequired:boolean }
 export interface Finding { severity: 'error'|'warning'|'pass'; title: string; detail: string }
 export interface Resource { name: string; used: number; available: number; unit?: string }
 export interface Report { findings: Finding[]; resources: Resource[]; status: 'Compatible'|'Needs review'|'Conflicts'; usableDataGb: number; bootGb: number; slotAssignments: Record<string,string>; storageGroups?: {id:string;name:string;raid:Raid;driveCount:number;usableGb:number}[] }

@@ -12,6 +12,7 @@ import {bulkSchema,bulkToken,buildBulkCandidate} from './bulk-records.ts';
 import {EnrichmentQueue,type ProductFetcher} from './enrichment.ts';
 import {patchMissing} from '../shared/catalog-quality.ts';
 import {catalogChoiceKeySchema} from '../shared/catalog-choices.ts';
+import type {WorkspaceState} from '../shared/types.ts';
 import {z} from 'zod';
 import {resolveRuntimeConfig} from './runtime-config.ts';
 import type { RuntimeConfig } from './runtime-config.ts';
@@ -35,6 +36,7 @@ dataDir??=runtime.dataDir;
 const settings=new SettingsStore({...runtime,dataDir});
 const release=lockWorkspace(dataDir);
 let store:Store;try{store=new Store(dataDir);}catch(error){release();throw error;}
+const workspaceState=():WorkspaceState=>({...store.db,revision:store.revision,recoveryRequired:store.recoveryRequired});
 const app=express();
 let enrichment:EnrichmentQueue;try{enrichment=new EnrichmentQueue(store,options.productFetcher);}catch(error){store.close();release();throw error;}
 const closeStore=()=>{enrichment.close();store.close();release();};
@@ -99,7 +101,7 @@ app.put('/api/catalog/choices/:list',(req,res)=>{
  const key=catalogChoiceKeySchema.parse(req.params.list);
  const {values}=z.strictObject({values:z.unknown()}).parse(req.body);
  store.saveCatalogChoice(key,values);
- res.json({choices:store.db.catalogChoices??{},revision:store.revision});
+ res.json(workspaceState());
 });
 app.post('/api/inspection/preview',(req,res)=>{const result=store.previewInspection(req.body);res.json({...result.preview,token:result.token});});
 app.post('/api/inspection/apply',(req,res)=>{const input=z.object({input:inspectionInputSchema,token:z.string().length(64)}).strict().parse(req.body);res.json(store.saveInspection(input.input,input.token));});
@@ -121,7 +123,7 @@ app.put('/api/bulk/apply',(req,res)=>{const input=z.object({request:bulkSchema,t
 app.post('/api/import/preview',(req,res)=>{const input=z.object({collection:z.enum(collections as [Collection,...Collection[]]),csv:z.string().max(8*1024*1024)}).strict().parse(req.body);const {candidate:_,...preview}=previewImport(store,input.collection,input.csv);res.json(preview);});
 app.post('/api/import/apply',(req,res)=>{const input=z.object({collection:z.enum(collections as [Collection,...Collection[]]),csv:z.string().max(8*1024*1024),token:z.string()}).strict().parse(req.body);if(input.token!==importToken(input.collection,input.csv,store.revision))return res.status(409).json({error:'Import changed. Preview this file again.'});const preview=previewImport(store,input.collection,input.csv);if(!preview.valid)throw Error(preview.error);const changed=preview.rows.filter(r=>r.status!=='Unchanged').length;if(changed)store.replace(input.collection,preview.candidate);res.json({imported:changed,unchanged:preview.rows.length-changed});});
 app.post('/api/pcs/register-unsurveyed',(req,res)=>{const pcs=registerUnsurveyedPCs(req.body,store.db);store.replace('pcs',[...store.db.pcs,...pcs]);res.json({created:pcs.length});});
-app.get('/api/state',(_req,res)=>res.json({...store.db,revision:store.revision,recoveryRequired:store.recoveryRequired}));
+app.get('/api/state',(_req,res)=>res.json(workspaceState()));
 app.get('/api/report/:id',(req,res)=>{const cfg=store.db.configurations.find(c=>c.id===req.params.id);if(!cfg)return res.status(404).json({error:'Configuration not found'});res.json(checkConfiguration(cfg,store.db));});
 app.get('/api/pcs/:id/build',(req,res)=>{const pc=store.db.pcs.find(p=>p.id===req.params.id);if(!pc)return res.status(404).json({error:'PC not found'});const template=store.db.configurations.find(c=>c.id===pc.configurationId);res.json({report:checkInstalledPC(pc,store.db),allocations:pcAllocations(pc.id,store.db),differences:planDifferences(pc,store.db),readiness:template?stockReadiness(template,store.db,pc.id):[]});});
 app.post('/api/pcs/:id/commission',(req,res)=>{const pc=store.db.pcs.find(p=>p.id===req.params.id);if(!pc)return res.status(404).json({error:'PC not found'});const updated=commissionPCRecord(pc,req.body,store.db);store.replace('pcs',store.db.pcs.map(p=>p.id===updated.id?updated:p));res.json(updated);});

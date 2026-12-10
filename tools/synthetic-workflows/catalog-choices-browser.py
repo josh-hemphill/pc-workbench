@@ -116,15 +116,21 @@ with tempfile.TemporaryDirectory(prefix='catalog-choices-browser-') as directory
             reject_dialog(primary, lambda: primary.get_by_role('button', name='Component catalog', exact=True).click(), 'Discard unsaved settings?')
             expect(primary).to_have_url(base + '/#/settings')
             reject_dialog(primary, lambda: assert_native_close_denied(primary), 'Discard unsaved changes and close PC Workbench?')
-            assert primary.evaluate("""() => {
-                const event = new Event('beforeunload', { cancelable: true });
-                window.dispatchEvent(event);
-                return event.defaultPrevented;
-            }""")
+            with primary.expect_event('dialog') as pending_unload:
+                primary.evaluate('() => window.setTimeout(() => window.location.reload(), 0)')
+            unload = pending_unload.value
+            assert unload.type == 'beforeunload'
+            unload.dismiss()
             expect(entry).to_have_value('Test socket\ntest socket')
             section.get_by_role('button', name='Discard changes').click()
             expect(entry).to_have_value(re.compile('AM5'))
             assert primary.evaluate('window.__pcWorkbenchCanClose()') is True
+            entry.fill('Temporary list switch')
+            primary.once('dialog', lambda prompt: prompt.accept())
+            select(primary, list_field, 'Memory types')
+            expect(entry).to_have_value('Future DDR')
+            select(primary, list_field, 'CPU sockets')
+            expect(entry).to_have_value(re.compile('AM5'))
             entry.fill('Unsaved Socket')
             primary.once('dialog', lambda prompt: prompt.accept())
             primary.get_by_role('button', name='Component catalog', exact=True).click()
@@ -135,8 +141,23 @@ with tempfile.TemporaryDirectory(prefix='catalog-choices-browser-') as directory
 
             entry.fill('Temporary Socket')
             socket_api = '**/api/catalog/choices/socket'
-            primary.route(socket_api, lambda route: route.fulfill(status=500, json={'error': 'Temporary test failure.'}))
-            section.get_by_role('button', name='Save choices').click()
+            held = []
+            primary.route(socket_api, lambda route: held.append(route))
+            with primary.expect_request(socket_api):
+                section.get_by_role('button', name='Save choices').click()
+            expect(section).to_have_attribute('aria-busy', 'true')
+            close_prompts = []
+
+            def record_prompt(prompt):
+                close_prompts.append(prompt.message)
+                prompt.dismiss()
+
+            primary.on('dialog', record_prompt)
+            assert_native_close_denied(primary)
+            assert not close_prompts
+            primary.remove_listener('dialog', record_prompt)
+            assert len(held) == 1
+            held[0].fulfill(status=500, json={'error': 'Temporary test failure.'})
             expect(section.get_by_role('alert').get_by_text('Temporary test failure.')).to_be_visible()
             expect(entry).to_have_value('Temporary Socket')
             primary.unroute(socket_api)
@@ -147,13 +168,30 @@ with tempfile.TemporaryDirectory(prefix='catalog-choices-browser-') as directory
             expect(other.get_by_role('alert').filter(has_text='The workspace changed')).to_be_focused()
             expect(other_entry).to_have_value('Future Socket')
             expect(other.get_by_role('button', name='Save choices')).to_be_disabled()
+            state_api = '**/api/state'
+            state_reads = []
+
+            def fail_state(route):
+                state_reads.append(route.request.url)
+                route.fulfill(status=503, json={'error': 'Workspace temporarily unavailable.'})
+
+            secondary.route(state_api, fail_state)
+            other.get_by_role('button', name='Review current choices').click()
+            expect(other.get_by_role('alert').get_by_text('Workspace temporarily unavailable.')).to_be_visible()
+            expect(other_entry).to_have_value('Future Socket')
+            expect(other.get_by_role('button', name='Save choices')).to_be_disabled()
+            assert len(state_reads) == 1
+            secondary.unroute(state_api)
             other.get_by_role('button', name='Review current choices').click()
             expect(other.get_by_label('Current saved values')).to_have_value('Temporary Socket')
             expect(other.get_by_label('Current saved values')).to_be_focused()
             assert other.evaluate('(section) => section.scrollWidth <= section.clientWidth')
             other.get_by_role('button', name='Keep my edits').click()
             assert read('/api/catalog/choices')['choices']['socket'] == ['Temporary Socket']
+            secondary.route(state_api, fail_state)
             save(other, 'CPU sockets')
+            assert len(state_reads) == 1, 'Saving should publish the committed workspace directly'
+            secondary.unroute(state_api)
             assert read('/api/catalog/choices')['choices'] == {key: expected for _, _, key, expected in examples} | {'socket': ['Future Socket']}
 
             entry.fill('Discarded Socket')

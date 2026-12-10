@@ -14,6 +14,20 @@ import { inspectionCategories } from '../shared/inspection.ts';
 function temporaryDirectory() { return fs.mkdtempSync(path.join(os.tmpdir(), 'bench-catalog-choices-')); }
 function sqlite(store: Store) { return (store as unknown as { sqlite: DatabaseSync }).sqlite; }
 
+async function listenWorkspace() {
+  const dir = temporaryDirectory();
+  const server = createApp(dir).listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  return {
+    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
 test('choice writes preserve records and references and roll back metadata with the revision', () => {
   const dir = temporaryDirectory();
   const store = new Store(dir);
@@ -95,11 +109,8 @@ test('choices travel in workspace backups and survive ordinary inspection and re
 });
 
 test('choice API validates input and rejects missing or stale edits without overwriting other lists', async () => {
-  const dir = temporaryDirectory();
-  const app = createApp(dir);
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise<void>(resolve => server.once('listening', resolve));
-  const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/catalog/choices`;
+  const { origin, close } = await listenWorkspace();
+  const endpoint = `${origin}/api/catalog/choices`;
   const put = (list: string, payload: unknown, revision?: string) => fetch(`${endpoint}/${list}`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json', ...(revision ? { 'If-Match': revision } : {}) },
     body: JSON.stringify(payload),
@@ -114,26 +125,58 @@ test('choice API validates input and rejects missing or stale edits without over
     const saved = await put('socket', { values: [' First socket '] }, initial.revision);
     assert.equal(saved.status, 200);
     const first = await saved.json();
-    assert.deepEqual(first.choices, { socket: ['First socket'] });
+    assert.deepEqual(first.catalogChoices, { socket: ['First socket'] });
+    assert.deepEqual(first, await (await fetch(`${origin}/api/state`)).json());
     assert.notEqual(first.revision, initial.revision);
     assert.equal((await put('socket', { values: ['Stale socket'] }, initial.revision)).status, 409);
-    assert.deepEqual(await (await fetch(endpoint)).json(), first);
+    assert.deepEqual(await (await fetch(endpoint)).json(), { choices: first.catalogChoices, revision: first.revision });
     const second = await (await put('m2Lengths', { values: [96] }, first.revision)).json();
-    assert.deepEqual(second.choices, { socket: ['First socket'], m2Lengths: [96] });
-    const origin = new URL(endpoint).origin;
-    const backup = await (await fetch(`${origin}/api/backup`)).json();
-    const preview = await fetch(`${origin}/api/restore/preview`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ backup }),
-    });
-    assert.equal(preview.status, 200);
-    const result = await preview.json();
-    assert.equal(result.catalogChoiceLists, 2);
-    assert.equal(result.revision, second.revision);
+    assert.deepEqual(second.catalogChoices, { socket: ['First socket'], m2Lengths: [96] });
     const reset = await (await put('socket', { values: null }, second.revision)).json();
-    assert.deepEqual(reset.choices, { m2Lengths: [96] });
-  } finally {
-    server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    fs.rmSync(dir, { recursive: true, force: true });
+    assert.deepEqual(reset.catalogChoices, { m2Lengths: [96] });
+  } finally { await close(); }
+});
+
+test('HTTP backup and restore carry explicit choices into another workspace and clear them for a legacy backup', async () => {
+  const source = await listenWorkspace();
+  const target = await listenWorkspace();
+  const jsonHeaders = { 'Content-Type': 'application/json' };
+  const read = async (origin: string, route: string) => (await fetch(`${origin}/api/${route}`)).json();
+  async function save(origin: string, list: string, values: unknown[]) {
+    const { revision } = await read(origin, 'catalog/choices');
+    const result = await fetch(`${origin}/api/catalog/choices/${list}`, {
+      method: 'PUT', headers: { ...jsonHeaders, 'If-Match': revision }, body: JSON.stringify({ values }),
+    });
+    assert.equal(result.status, 200);
   }
+  async function restore(backup: unknown, expectedLists: number) {
+    const response = await fetch(`${target.origin}/api/restore/preview`, {
+      method: 'POST', headers: jsonHeaders, body: JSON.stringify({ backup }),
+    });
+    assert.equal(response.status, 200);
+    const { revision, backupRevision, catalogChoiceLists } = await response.json();
+    assert.equal(catalogChoiceLists, expectedLists);
+    const restored = await fetch(`${target.origin}/api/restore`, {
+      method: 'POST', headers: { ...jsonHeaders, 'If-Match': revision }, body: JSON.stringify({ backup, backupRevision }),
+    });
+    assert.equal(restored.status, 200);
+    assert.deepEqual(await read(target.origin, 'backup'), backup);
+  }
+  try {
+    const legacy = await read(source.origin, 'backup');
+    await save(source.origin, 'socket', []);
+    await save(source.origin, 'm2Lengths', [96]);
+    await save(target.origin, 'socket', ['Target Socket']);
+    const backup = await read(source.origin, 'backup');
+    assert.deepEqual(backup.catalogChoices, { socket: [], m2Lengths: [96] });
+    await restore(backup, 2);
+    assert.equal((await read(target.origin, 'state')).revision, (await read(source.origin, 'state')).revision);
+    const invalid = await fetch(`${target.origin}/api/restore/preview`, {
+      method: 'POST', headers: jsonHeaders, body: JSON.stringify({ backup: { ...backup, catalogChoices: { socket: [42] } } }),
+    });
+    assert.equal(invalid.status, 400);
+    assert.deepEqual(await read(target.origin, 'backup'), backup);
+    await restore(legacy, 0);
+    assert.deepEqual((await read(target.origin, 'catalog/choices')).choices, {});
+  } finally { await target.close(); await source.close(); }
 });

@@ -4,9 +4,11 @@ import {
   catalogChoiceKeys, catalogChoiceLists, parseCatalogChoiceLines,
   type CatalogChoiceKey, type CatalogChoices, type CatalogChoicesSnapshot, type CatalogOption,
 } from '../shared/catalog-choices';
+import type { WorkspaceState } from '../shared/types';
 import { useErrorFeedback } from './form-feedback';
 
-const props = defineProps<{ choices?: CatalogChoices; revision: string; refreshWorkspace: () => Promise<void> }>();
+const props = defineProps<{ choices?: CatalogChoices; revision: string }>();
+const emit = defineEmits<{ workspace: [state: WorkspaceState] }>();
 const list = ref<CatalogChoiceKey>('socket');
 const baseline = shallowRef<CatalogChoicesSnapshot>(workspaceSnapshot());
 const latest = shallowRef<CatalogChoicesSnapshot | null>(null);
@@ -27,8 +29,8 @@ const conflictMessage = 'The workspace changed after you opened this list. Your 
 const dirty = computed(() => restoring.value || draft.value !== savedText.value);
 const latestValues = computed(() => latest.value?.choices[list.value] ?? builtIns.value);
 
-function workspaceSnapshot(): CatalogChoicesSnapshot {
-  return { choices: props.choices ?? {}, revision: props.revision };
+function workspaceSnapshot(state: Pick<WorkspaceState, 'catalogChoices' | 'revision'> = { catalogChoices: props.choices, revision: props.revision }): CatalogChoicesSnapshot {
+  return { choices: state.catalogChoices ?? {}, revision: state.revision };
 }
 
 function discard() {
@@ -41,7 +43,7 @@ function discard() {
 
 watch(() => props.revision, () => {
   // The revision shown when editing started remains the basis for saving the draft.
-  if (busy.value || dirty.value || conflicted.value) return;
+  if (props.revision === baseline.value.revision || busy.value || dirty.value || conflicted.value) return;
   baseline.value = workspaceSnapshot();
   discard();
 });
@@ -92,9 +94,9 @@ async function save() {
       return;
     }
     if (!response.ok) throw Error(result.error || 'Hardware choices could not be saved.');
-    baseline.value = result;
+    baseline.value = workspaceSnapshot(result);
     discard();
-    await props.refreshWorkspace();
+    emit('workspace', result);
     notice.value = `${catalogChoiceLists[list.value].title} saved.`;
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
@@ -107,11 +109,11 @@ async function reviewCurrent() {
   busy.value = true;
   error.value = '';
   try {
-    const response = await fetch('/api/catalog/choices', { signal: AbortSignal.timeout(10000) });
+    const response = await fetch('/api/state', { signal: AbortSignal.timeout(10000), cache: 'no-store' });
     const result = await response.json();
     if (!response.ok) throw Error(result.error || 'Hardware choices could not be loaded.');
-    latest.value = result;
-    await props.refreshWorkspace();
+    latest.value = workspaceSnapshot(result);
+    emit('workspace', result);
     await nextTick();
     currentEntries.value?.querySelector('textarea')?.focus();
   } catch (cause) {
