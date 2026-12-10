@@ -7,6 +7,7 @@ import type {InspectionInput} from '../server/inspection';
 import ComponentDataEditor from './ComponentDataEditor.vue';
 import {componentIdentityLabel} from '../shared/component-identity';
 import {useErrorFeedback} from './form-feedback';
+type Discovery=InspectionInput['discoveries'][number];
 const props=defineProps<{pc:InventoryPC;db:Database;revision:string}>();
 const emit=defineEmits<{reload:[];notify:[message:string]}>();
 const draft=ref<InspectionInput>(fresh()),busy=ref(false),error=ref(''),review=ref<{token:string;units:number;discoveries:number;finished:boolean;warnings:string[]}|null>(null),editingNew=ref<number|null>(null),awaitingReload=ref(false);
@@ -30,10 +31,22 @@ function add(){draft.value.discoveries.push({componentId:'',quantity:1,serial:''
 function newModel(index:number,placeholder=false){if(componentEditor.value&&!componentEditor.value.canChangeSection())return;const row=draft.value.discoveries[index]!;delete row.componentId;delete row.stockId;row.newComponent={id:crypto.randomUUID(),name:'',category:'Memory',manufacturer:'',model:'',specs:{},source:'',verified:false,identityKind:placeholder?'placeholder':'model'};editingNew.value=index;}
 function existingModel(index:number){if(componentEditor.value&&!componentEditor.value.canChangeSection())return;const row=draft.value.discoveries[index]!;delete row.newComponent;row.componentId='';editingNew.value=null;}
 function stocks(index:number){const row=draft.value.discoveries[index]!;return props.db.inventory.filter(s=>s.componentId===row.componentId&&s.condition!=='Retired').map(s=>({title:`${s.serial||s.assetTag||s.id} · ${s.condition} · ${s.quantity} total${s.allocations.length?' · already allocated':''}`,value:s.id}));}
+function chooseStock(row:Discovery,stockId:string|null){
+ if(stockId)row.stockId=stockId;
+ else delete row.stockId;
+}
+function discoveryIdentity(row:Discovery){
+ if(!row.stockId)return `New quarantined discovery · ${row.serial||row.assetTag||'No unit label'}`;
+ const stock=props.db.inventory.find(s=>s.id===row.stockId);
+ return `Existing stock ${stock?.serial||stock?.assetTag||row.stockId}`;
+}
 function hasUnsavedChanges(){return busy.value||JSON.stringify(draft.value)!==original;}
 function confirmDiscard(){if(busy.value)return false;if(hasUnsavedChanges()&&!window.confirm('Discard unsaved inspection observations?'))return false;reset();return true;}
 defineExpose({hasUnsavedChanges,confirmDiscard});
-async function request(apply=false){if(busy.value)return;if(componentEditor.value&&!await componentEditor.value.validate()){panel.value='findings';await nextTick();await componentEditor.value?.validate();return;}const invalid=draft.value.discoveries.findIndex(row=>row.newComponent&&!componentSchema.safeParse(row.newComponent).success);if(invalid>=0){panel.value='findings';editingNew.value=invalid;await nextTick();await componentEditor.value?.validate();return;}busy.value=true;error.value='';try{const r=await fetch(`/api/inspection/${apply?'apply':'preview'}`,{method:'POST',headers:{'Content-Type':'application/json','If-Match':expected},body:JSON.stringify(apply?{input:draft.value,token:review.value?.token}:draft.value)}),body=await r.json();if(!r.ok)throw Error(body.error||'Inspection could not be saved.');if(apply){review.value=null;awaitingReload.value=true;original=JSON.stringify(draft.value);emit('reload');emit('notify','Inspection saved. New discoveries remain quarantined; lifecycle unchanged.');}else{review.value=body;expected=r.headers.get('X-Workspace-Revision')||expected;}}catch(e){error.value=e instanceof Error?e.message:String(e);review.value=null;}finally{busy.value=false;}}
+async function request(apply=false){if(busy.value)return;if(componentEditor.value&&!await componentEditor.value.validate()){panel.value='findings';await nextTick();await componentEditor.value?.validate();return;}const invalid=draft.value.discoveries.findIndex(row=>row.newComponent&&!componentSchema.safeParse(row.newComponent).success);if(invalid>=0){panel.value='findings';editingNew.value=invalid;await nextTick();await componentEditor.value?.validate();return;}busy.value=true;error.value='';try{
+ // Keep typed labels in the draft so they can be recovered after clearing a stock match.
+ const input:InspectionInput={...draft.value,discoveries:draft.value.discoveries.map(row=>row.stockId?{...row,serial:'',assetTag:''}:row)};
+ const r=await fetch(`/api/inspection/${apply?'apply':'preview'}`,{method:'POST',headers:{'Content-Type':'application/json','If-Match':expected},body:JSON.stringify(apply?{input,token:review.value?.token}:input)}),body=await r.json();if(!r.ok)throw Error(body.error||'Inspection could not be saved.');if(apply){review.value=null;awaitingReload.value=true;original=JSON.stringify(draft.value);emit('reload');emit('notify','Inspection saved. New discoveries remain quarantined; lifecycle unchanged.');}else{review.value=body;expected=r.headers.get('X-Workspace-Revision')||expected;}}catch(e){error.value=e instanceof Error?e.message:String(e);review.value=null;}finally{busy.value=false;}}
 useErrorFeedback(error);
 </script>
 <template>
@@ -53,10 +66,21 @@ useErrorFeedback(error);
 <p>Match existing stock/serials before creating units. Existing custody cannot be silently moved. Wiring and exact placement can be recorded later through inventory.</p>
 <section v-for="(row,index) in draft.discoveries" :key="index" class="panel control-stack pa-4" :aria-label="`Found part ${index+1}`"><div class="heading-actions"><v-btn v-if="row.newComponent" variant="text" @click="existingModel(index)">Choose existing catalog type</v-btn><template v-else><v-btn variant="outlined" @click="newModel(index)">Create catalog model</v-btn><v-btn variant="outlined" @click="newModel(index,true)">Record unidentified part</v-btn></template><v-btn color="error" variant="text" @click="draft.discoveries.splice(index,1);editingNew=null">Remove unsaved discovery</v-btn></div>
 <template v-if="row.newComponent"><v-btn variant="text" @click="toggleDetails(index)">{{editingNew===index?'Hide':'Edit'}} catalog details: {{row.newComponent.name||'New part'}}</v-btn><ComponentDataEditor v-if="editingNew===index" :ref="setComponentEditor" :component="row.newComponent" :db="db" /><p>Save the readable name, category and model if known. Detailed specifications and verification can wait. This creates a separate catalog type.</p></template>
-<template v-else><v-autocomplete v-model="row.componentId" label="Catalog component *" :items="db.components.map(c=>({title:componentIdentityLabel(c),value:c.id}))" clearable @update:model-value="()=>row.stockId=undefined" /><v-select v-model="row.stockId" @update:model-value="()=>{row.serial='';row.assetTag='';}" label="Physical stock identity" :items="[{title:'New physical discovery — not yet recorded',value:undefined},...stocks(index)]" hint="Already allocated units cannot be recorded twice. Resolve custody if a serial belongs to another PC." persistent-hint /></template>
+<template v-else>
+ <v-autocomplete v-model="row.componentId" label="Catalog component *" :items="db.components.map(c=>({title:componentIdentityLabel(c),value:c.id}))" clearable @update:model-value="()=>chooseStock(row,null)" />
+ <v-select
+  :model-value="row.stockId ?? ''"
+  @update:model-value="value=>chooseStock(row,value)"
+  label="Physical stock identity"
+  :items="[{title:'New physical discovery — not yet recorded',value:''},...stocks(index)]"
+  :clearable="!!row.stockId"
+  hint="Already allocated units cannot be recorded twice. Resolve custody if a serial belongs to another PC."
+  persistent-hint
+ />
+</template>
 <div class="form-grid"><v-text-field v-model.number="row.quantity" label="Found quantity" type="number" min="1" max="32" /><template v-if="!row.stockId"><v-text-field v-model="row.serial" label="Unit serial (optional; quantity must be 1)" /><v-text-field v-model="row.assetTag" label="Asset / lot tag (optional)" /></template></div><v-textarea v-model="row.notes" label="Part label / observation notes" rows="2" /></section>
 </section></template></div><v-btn color="primary" :loading="busy" :disabled="busy||awaitingReload||!draft.actor.trim()||!draft.evidence.trim()" @click="request()">Review inspection save</v-btn></template>
-<section v-if="review" class="control-stack" aria-label="Inspection save review"><h3>Review before saving</h3><p>{{review.units}} physical units across {{review.discoveries}} discoveries. {{historical?'Historical evidence only.':review.finished?'Physical enumeration will be marked complete.':'Survey remains partially recorded; resume later.'}}</p><ul><li v-for="(row,index) in draft.discoveries" :key="index">{{row.quantity}} × {{row.newComponent?.name||db.components.find(c=>c.id===row.componentId)?.name}} · {{row.stockId?'Existing stock '+row.stockId:'New quarantined discovery'}} · {{row.serial||row.assetTag||'No unit label'}}</li></ul><p v-for="warning in review.warnings" :key="warning">{{warning}}</p><div class="heading-actions"><v-btn :disabled="busy" variant="outlined" @click="review=null">Back to observations</v-btn><v-btn :loading="busy" :disabled="busy" color="primary" @click="request(true)">Save inspection</v-btn></div></section>
+<section v-if="review" class="control-stack" aria-label="Inspection save review"><h3>Review before saving</h3><p>{{review.units}} physical units across {{review.discoveries}} discoveries. {{historical?'Historical evidence only.':review.finished?'Physical enumeration will be marked complete.':'Survey remains partially recorded; resume later.'}}</p><ul><li v-for="(row,index) in draft.discoveries" :key="index">{{row.quantity}} × {{row.newComponent?.name||db.components.find(c=>c.id===row.componentId)?.name}} · {{discoveryIdentity(row)}}</li></ul><p v-for="warning in review.warnings" :key="warning">{{warning}}</p><div class="heading-actions"><v-btn :disabled="busy" variant="outlined" @click="review=null">Back to observations</v-btn><v-btn :loading="busy" :disabled="busy" color="primary" @click="request(true)">Save inspection</v-btn></div></section>
 </section>
 <section id="inspection-evidence-panel" role="tabpanel" aria-labelledby="inspection-evidence-tab" v-if="!review&&panel==='history'" class="panel control-stack pa-5"><h2>Saved inspection evidence</h2><p v-if="!pc.inspections?.length">No inspection sessions recorded yet.</p><details v-for="entry in [...(pc.inspections||[])].reverse()" :key="entry.id"><summary>{{new Date(entry.observedAt).toLocaleString()}} · {{entry.actor}} · {{entry.method}} · {{entry.finished?'Finished':'Progress / evidence'}}</summary><p>Recorded {{new Date(entry.recordedAt).toLocaleString()}} at {{entry.locationPath||'unassigned'}}. Reported provenance: {{entry.reportedLocation||'None'}}.</p><p>{{entry.evidence}}</p><ul><li v-for="row in entry.discoveries" :key="row.allocationId">{{row.quantity}} {{row.name}} · {{row.notes}}</li><li v-for="row in entry.coverage" :key="row.category">{{row.category}}: {{labels[row.status]}}. {{row.notes}}</li></ul></details></section>
 </template>
