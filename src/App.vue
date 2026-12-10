@@ -106,7 +106,7 @@ const navigation=[{name:'Configurations',icon:mdiViewDashboardOutline},{name:'Co
 const uid=()=>crypto.randomUUID();
 const clone=<T,>(v:T):T=>v===undefined?v:JSON.parse(JSON.stringify(v));
 function toast(text:string){notices.value.push(text);}
-async function api(url:string,options:RequestInit={}){const r=await fetch(url,{...options,headers:{'Content-Type':'application/json',...options.headers}});const result=await r.json();if(!r.ok)throw Error(result.error||'Request failed');const next=r.headers.get('X-Workspace-Revision');if(next)revision.value=next;return result;}
+async function api(url:string,options:RequestInit={}){const r=await fetch(url,{...options,headers:{'Content-Type':'application/json',...options.headers}});const result=await r.json();if(!r.ok)throw Error(result.error||'Request failed');return result;}
 function applyWorkspaceState({revision:nextRevision,recoveryRequired:needsRecovery,...data}:WorkspaceState){
  workspacePublication++;
  db.value=data;revision.value=nextRevision;recoveryRequired.value=!!needsRecovery;

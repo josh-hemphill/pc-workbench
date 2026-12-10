@@ -73,8 +73,9 @@ with tempfile.TemporaryDirectory(prefix='catalog-choices-browser-') as directory
                                                  headless=True, args=['--no-sandbox'])
             primary = browser.new_page(viewport={'width': 1450, 'height': 1050})
             secondary = browser.new_page(viewport={'width': 390, 'height': 844})
+            preview_session = browser.new_page(viewport={'width': 1450, 'height': 1050})
             errors = []
-            for page in (primary, secondary):
+            for page in (primary, secondary, preview_session):
                 page.set_default_timeout(10000)
                 page.on('pageerror', lambda error: errors.append(str(error)))
 
@@ -125,6 +126,18 @@ with tempfile.TemporaryDirectory(prefix='catalog-choices-browser-') as directory
                 expect(entry).to_have_value(re.compile('AM5'))
                 assert read('/api/state') == before
             other, _, other_entry = settings(secondary)
+            preview_session.goto(base + '/#/data')
+            preview_session.get_by_label('JSON backup', exact=True).set_input_files({
+                'name': 'workspace.json', 'mimeType': 'application/json',
+                'buffer': json.dumps(read('/api/backup')).encode(),
+            })
+            held_preview = []
+            preview_api = '**/api/restore/preview'
+            preview_session.route(preview_api, lambda route: held_preview.append(route))
+            with preview_session.expect_request(preview_api):
+                preview_session.get_by_role('button', name='Validate & preview', exact=True).click()
+            preview_section, _, preview_entry = settings(preview_session)
+            expect(preview_entry).to_have_value(re.compile('AM5'))
 
             entry.fill('Test socket\ntest socket')
             section.get_by_role('button', name='Save choices').click()
@@ -211,6 +224,19 @@ with tempfile.TemporaryDirectory(prefix='catalog-choices-browser-') as directory
             assert len(state_reads) == 1, 'Saving should publish the committed workspace directly'
             secondary.unroute(state_api)
             assert read('/api/catalog/choices')['choices'] == {key: expected for _, _, key, expected in examples} | {'socket': ['Future Socket']}
+            assert len(held_preview) == 1
+            with preview_session.expect_response(preview_api) as late_preview:
+                held_preview[0].continue_()
+            latest_revision = read('/api/state')['revision']
+            assert late_preview.value.status == 200
+            assert late_preview.value.headers['x-workspace-revision'] == latest_revision
+            preview_entry.fill('Stale preview socket')
+            with preview_session.expect_response(socket_api) as late_save:
+                preview_section.get_by_role('button', name='Save choices').click()
+            assert late_save.value.status == 409
+            assert late_save.value.request.headers['if-match'] != latest_revision
+            expect(preview_entry).to_have_value('Stale preview socket')
+            assert read('/api/catalog/choices')['choices']['socket'] == ['Future Socket']
 
             entry.fill('Discarded Socket')
             section.get_by_role('button', name='Save choices').click()
@@ -295,9 +321,23 @@ with tempfile.TemporaryDirectory(prefix='catalog-choices-browser-') as directory
             field.fill('Temporary Socket')
             expect(secondary.get_by_role('option', name='Temporary Socket', exact=True)).to_have_count(0)
             field.press('Enter')
+            secondary.route(state_api, fail_state)
             dialog.get_by_role('button', name='Save component', exact=True).click()
             expect(dialog).not_to_be_visible()
-            assert next(record for record in read('/api/state')['components'] if record['id'] == 'cpu')['specs']['socket'] == 'Temporary Socket'
+            secondary.unroute(state_api)
+            committed = next(record for record in read('/api/state')['components'] if record['id'] == 'cpu')
+            assert committed['specs']['socket'] == 'Temporary Socket'
+            dialog = editor('cpu')
+            previous_cpu = next(record for record in initial['components'] if record['id'] == 'cpu')
+            expect(dialog.get_by_label('CPU socket', exact=True)).to_have_value(previous_cpu['specs']['socket'])
+            dialog.get_by_label('Model / part number', exact=True).fill('Stale model change')
+            with secondary.expect_response('**/api/components/cpu') as stale_component_save:
+                dialog.get_by_role('button', name='Save component', exact=True).click()
+            assert stale_component_save.value.status == 409
+            assert next(record for record in read('/api/state')['components'] if record['id'] == 'cpu') == committed
+            close_editor(dialog)
+            secondary.get_by_role('button', name='Reload workspace', exact=True).click()
+            expect(secondary.get_by_role('button', name='Reload workspace', exact=True)).to_be_enabled()
             dialog = editor('cooler')
             dialog.get_by_role('tab', name='Physical', exact=True).click()
             dialog.get_by_label('Supported sockets', exact=True).fill('Temporary')
@@ -305,7 +345,7 @@ with tempfile.TemporaryDirectory(prefix='catalog-choices-browser-') as directory
             close_editor(dialog)
             assert not errors, errors
             browser.close()
-        print('PASS six choice lists, validation/focus, navigation and close hooks, two-session recovery, catalog and inspection suggestions, and reset.')
+        print('PASS six choice lists, catalog and inspection suggestions, validation, reset, navigation and close, and delayed or failed refresh recovery.')
     finally:
         server.terminate()
         server.wait(timeout=10)
