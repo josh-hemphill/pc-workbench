@@ -105,6 +105,25 @@ with tempfile.TemporaryDirectory(prefix='catalog-choices-browser-') as directory
                 save(section, title)
                 assert read('/api/catalog/choices')['choices'][key] == expected
             select(primary, list_field, 'CPU sockets')
+            state_api = '**/api/state'
+            toolbar = primary.get_by_role('button', name='Reload workspace', exact=True)
+            for status in (200, 503):
+                before = read('/api/state')
+                requested = []
+                primary.route(state_api, lambda route: requested.append(route))
+                with primary.expect_request(state_api):
+                    toolbar.click()
+                expect(primary.get_by_role('status').get_by_text('Loading workspace…')).to_be_visible()
+                expect(toolbar).to_be_disabled()
+                expect(entry).to_have_count(0)
+                assert len(requested) == 1
+                requested[0].fulfill(status=status, json=before if status == 200 else {'error': 'Reload temporarily unavailable.'})
+                primary.unroute(state_api)
+                if status == 503:
+                    expect(primary.get_by_role('alert').get_by_text('Reload temporarily unavailable.', exact=False)).to_be_visible()
+                    primary.get_by_role('button', name='Retry', exact=True).click()
+                expect(entry).to_have_value(re.compile('AM5'))
+                assert read('/api/state') == before
             other, _, other_entry = settings(secondary)
 
             entry.fill('Test socket\ntest socket')
@@ -168,7 +187,6 @@ with tempfile.TemporaryDirectory(prefix='catalog-choices-browser-') as directory
             expect(other.get_by_role('alert').filter(has_text='The workspace changed')).to_be_focused()
             expect(other_entry).to_have_value('Future Socket')
             expect(other.get_by_role('button', name='Save choices')).to_be_disabled()
-            state_api = '**/api/state'
             state_reads = []
 
             def fail_state(route):

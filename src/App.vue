@@ -7,6 +7,7 @@ import {installDevUpdateGuard} from './dev-update-guard';
 import {duplicateModelGroups,componentIdentityLabel,normalizedModel} from '../shared/component-identity';
 import {slotSummary} from '../shared/hardware-shortcuts';
 import {installNativeCloseDecision} from './native-close';
+import {readWorkspaceState} from './workspace-state';
 import {createWorkspaceHistory} from './workspace-history';
 import {workspaceRoute,encodeWorkspaceRoute,type WorkspaceRoute,type RoutePage} from '../shared/workspace-route';
 import type {RelatedRecord} from '../shared/record-navigation';
@@ -70,7 +71,7 @@ const recoveryRequired=ref(false);
 const revision=ref(''), editorRevision=ref(''), configRevision=ref(''), editorOriginal=ref('');
 const restoreFile=ref<File|null>(null), restorePreview=ref<{counts:Record<string,number>;revision:string;transitionPlans:number;archivedInventory:number;catalogChoiceLists:number;backupRevision:string}|null>(null), restoreBackup=ref<unknown>(null), spreadsheetSafe=ref(true);
 const loading=ref(true), failure=ref(''), busy=ref(false), notices=ref<string[]>([]);
-const refreshEpoch=ref(0);
+let workspacePublication=0;
 function closeMobileNav(){if(!smAndDown.value)return;navigationOpen.value=false;nextTick(()=>document.getElementById('mobile-nav-toggle')?.focus());}
 const catalogView=ref('components'),familyFilter=ref(''),familyGrouped=ref(false),duplicateModelsOnly=ref(false);
 const familyKey=(c:Component)=>JSON.stringify([c.manufacturer.trim().toLowerCase(),c.family?.trim().toLowerCase()||'']);
@@ -106,8 +107,23 @@ const uid=()=>crypto.randomUUID();
 const clone=<T,>(v:T):T=>v===undefined?v:JSON.parse(JSON.stringify(v));
 function toast(text:string){notices.value.push(text);}
 async function api(url:string,options:RequestInit={}){const r=await fetch(url,{...options,headers:{'Content-Type':'application/json',...options.headers}});const result=await r.json();if(!r.ok)throw Error(result.error||'Request failed');const next=r.headers.get('X-Workspace-Revision');if(next)revision.value=next;return result;}
-function applyWorkspaceState({revision:nextRevision,recoveryRequired:needsRecovery,...data}:WorkspaceState){db.value=data;revision.value=nextRevision;recoveryRequired.value=!!needsRecovery;}
-async function load(){try{applyWorkspaceState(await api('/api/state'));failure.value='';}catch(e){failure.value=String(e);}finally{loading.value=false;}}
+function applyWorkspaceState({revision:nextRevision,recoveryRequired:needsRecovery,...data}:WorkspaceState){
+ workspacePublication++;
+ db.value=data;revision.value=nextRevision;recoveryRequired.value=!!needsRecovery;
+ failure.value='';loading.value=false;
+}
+async function load(){
+ const request=++workspacePublication;
+ try{
+  const state=await readWorkspaceState();
+  if(request===workspacePublication)applyWorkspaceState(state);
+ }catch(error){
+  if(request!==workspacePublication)return;
+  if(loading.value||failure.value)failure.value=String(error);
+  else toast(error instanceof Error?error.message:String(error));
+  loading.value=false;
+ }
+}
 async function saveRecord(collection:string,record:{id:string},expected=editorRevision.value){if(busy.value)return false;busy.value=true;try{await api(`/api/${collection}/${record.id}`,{method:'PUT',headers:{'If-Match':expected},body:JSON.stringify(record)});await load();if(collection!=='configurations'&&configRevision.value===expected)configRevision.value=revision.value;return true;}catch(e){toast(String(e));return false;}finally{busy.value=false;}}
 function confirmWorkspaceDiscard(){
  const workspaces=[identifyEditor.value,mergeEditor.value,transitionsWorkspace.value,recordTable2.value,recordTable3.value,settingsWorkspace.value,catalogMaintenance.value,installationsWorkspace.value,inventoryWorkspace.value];
@@ -241,7 +257,11 @@ async function deleteRecord(){if(!confirmDelete.value)return;busy.value=true;try
 
 const editorDirty=computed(()=>{const d=componentDraft.value||systemDraft.value||pcDraft.value;return !!d&&(JSON.stringify(d)!==editorOriginal.value||!!componentDataEditor.value?.hasPendingChanges());});
 function closeEditor(kind:'component'|'system'|'pc'){if(busy.value)return;if(editorDirty.value&&!window.confirm('Discard unsaved changes?'))return;if(kind==='component')componentDraft.value=null;else if(kind==='system')systemDraft.value=null;else pcDraft.value=null;}
-async function refreshWorkspace(){if(!confirmWorkspaceDiscard())return;working.value=null;componentDraft.value=null;systemDraft.value=null;pcDraft.value=null;refreshEpoch.value++;await load();}
+async function refreshWorkspace(){
+ if(loading.value||!confirmWorkspaceDiscard())return;
+ loading.value=true;working.value=null;componentDraft.value=null;systemDraft.value=null;pcDraft.value=null;
+ await load();
+}
 
 function hasPendingChanges(){return !!(identifyEditor.value?.hasUnsavedChanges()||mergeEditor.value?.hasUnsavedChanges()||transitionsWorkspace.value?.hasUnsavedChanges()||recordTable2.value?.hasUnsavedChanges()||recordTable3.value?.hasUnsavedChanges()||settingsWorkspace.value?.hasUnsavedChanges()||dirty.value||editorDirty.value||catalogMaintenance.value?.hasUnsavedChanges()||inventoryWorkspace.value?.hasUnsavedChanges()||installationsWorkspace.value?.hasUnsavedChanges());}
 function beforeUnload(e:BeforeUnloadEvent){if(busy.value||importing.value||hasPendingChanges()){e.preventDefault();e.returnValue='';}}
@@ -295,12 +315,12 @@ onBeforeUnmount(()=>workspaceHistory.stop());
    <v-btn id="mobile-nav-toggle" :icon="mdiMenu" variant="text" aria-label="Toggle navigation" aria-controls="workspace-navigation" :aria-expanded="navigationOpen" @click="navigationOpen=!navigationOpen" />
    <nav aria-label="Breadcrumb"><v-breadcrumbs :items="breadcrumbItems" /></nav>
    </div>
-   <div class="workspace-app-actions"><label class="appearance-control"><span class="sr-only">Appearance</span><select :disabled="!!appearanceDraft||!settingsReady" :value="themePreference" aria-label="Appearance" @change="changeAppearance"><option value="system">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option></select></label><v-btn variant="text" :icon="mdiRefresh" aria-label="Reload workspace" @click="refreshWorkspace" /></div>
+   <div class="workspace-app-actions"><label class="appearance-control"><span class="sr-only">Appearance</span><select :disabled="!!appearanceDraft||!settingsReady" :value="themePreference" aria-label="Appearance" @change="changeAppearance"><option value="system">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option></select></label><v-btn variant="text" :icon="mdiRefresh" aria-label="Reload workspace" :disabled="loading" @click="refreshWorkspace" /></div>
   </v-app-bar>
   <v-main id="main-content" class="workspace-main" tabindex="-1" aria-label="Workspace content">
-   <div v-if="loading" class="loading-state"><v-progress-circular indeterminate color="primary" /><p>Opening your workbench…</p></div>
+   <div v-if="loading" class="loading-state" role="status"><v-progress-circular indeterminate color="primary" /><p>Loading workspace…</p></div>
    <div v-else-if="failure" class="page-content"><v-alert type="error" role="alert" title="Cannot connect to the local server">{{failure}}<br>Start the app with pnpm dev or pnpm start.</v-alert><v-btn class="mt-4" @click="load">Retry</v-btn></div>
-   <div v-else :key="refreshEpoch" class="page-content"><v-alert v-if="recoveryRequired" type="error" role="alert" class="mb-6" title="Workspace recovery required">A disk operation could not finish safely. Edits are blocked. Stop and restart the local server to process recovery before continuing.</v-alert>
+   <div v-else class="page-content"><v-alert v-if="recoveryRequired" type="error" role="alert" class="mb-6" title="Workspace recovery required">A disk operation could not finish safely. Edits are blocked. Stop and restart the local server to process recovery before continuing.</v-alert>
     <div v-if="relatedTrail.length" class="detail-back"><button type="button" @click="backToRelated"><v-icon :icon="mdiArrowLeft" aria-hidden="true" size="16" />Back to {{relatedTrail[relatedTrail.length-1].page}}</button></div>
     <SettingsWorkspace v-if="page==='Settings'" ref="settingsWorkspace" :choices="db.catalogChoices" :revision="revision" @workspace="applyWorkspaceState" />
     <TransitionsWorkspace v-else-if="page==='Configuration transitions'" ref="transitionsWorkspace" :db="db" :revision="revision" @edit-component="editComponent" @edit-pc="editPC" @reload="load" @open-installations="navigate('Installations')" @notify="toast" @open-related="openRelated" />

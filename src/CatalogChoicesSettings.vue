@@ -6,6 +6,7 @@ import {
 } from '../shared/catalog-choices';
 import type { WorkspaceState } from '../shared/types';
 import { useErrorFeedback } from './form-feedback';
+import { readWorkspaceState } from './workspace-state';
 
 const props = defineProps<{ choices?: CatalogChoices; revision: string }>();
 const emit = defineEmits<{ workspace: [state: WorkspaceState] }>();
@@ -109,9 +110,7 @@ async function reviewCurrent() {
   busy.value = true;
   error.value = '';
   try {
-    const response = await fetch('/api/state', { signal: AbortSignal.timeout(10000), cache: 'no-store' });
-    const result = await response.json();
-    if (!response.ok) throw Error(result.error || 'Hardware choices could not be loaded.');
+    const result = await readWorkspaceState();
     latest.value = workspaceSnapshot(result);
     emit('workspace', result);
     await nextTick();
