@@ -3,7 +3,7 @@ import type {Component,Database,Specs} from '../shared/types';
 import type {componentFields} from '../shared/component-fields';
 import {catalogSuggestions,normalizeCatalogValue,normalizeCatalogValues,catalogNumericValuesRule} from '../shared/catalog-options';
 const props=defineProps<{component:Component;db:Database;fields:ReturnType<typeof componentFields>}>();
-const suggestions=(key:string)=>catalogSuggestions(props.db,key);
+const suggestions=(key:string)=>catalogSuggestions(key==='formFactor'&&props.component.category==='PSU'?{components:props.db.components}:props.db,key);
 function value(key:keyof Specs){const s=props.component.specs;if(key==='sataPorts'&&s.sataDataPorts!==undefined)return s.sataDataPorts.length;if(key==='sataPower'&&s.sataPowerConnectors!==undefined)return s.sataPowerConnectors.length;if(['usbA','usbC','ethernet'].includes(key)&&s.ports!==undefined)return s.ports.filter(port=>port.kind===({usbA:'USB-A',usbC:'USB-C',ethernet:'Ethernet'} as Record<string,string>)[key]).length;return s[key];}
 function listValue(key:keyof Specs){const input=props.component.specs[key];return Array.isArray(input)?input.filter((entry):entry is string|number=>typeof entry==='string'||typeof entry==='number'):[];}
 function textValue(key:keyof Specs){const input=value(key);return typeof input==='string'?input:undefined;}

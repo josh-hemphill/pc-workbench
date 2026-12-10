@@ -7,6 +7,7 @@ import {installDevUpdateGuard} from './dev-update-guard';
 import {duplicateModelGroups,componentIdentityLabel,normalizedModel} from '../shared/component-identity';
 import {slotSummary} from '../shared/hardware-shortcuts';
 import {installNativeCloseDecision} from './native-close';
+import {readWorkspaceState} from './workspace-state';
 import {createWorkspaceHistory} from './workspace-history';
 import {workspaceRoute,encodeWorkspaceRoute,type WorkspaceRoute,type RoutePage} from '../shared/workspace-route';
 import type {RelatedRecord} from '../shared/record-navigation';
@@ -27,7 +28,7 @@ import { isThemePreference } from '../shared/appearance';
 import {componentUsage,componentDeletionBlockers} from '../shared/component-usage';
 import { computed, onMounted, onBeforeUnmount, nextTick, watch, ref } from 'vue';
 import { mdiViewDashboardOutline, mdiMemory, mdiLan, mdiDesktopTowerMonitor, mdiHarddisk, mdiDatabaseOutline, mdiPlus, mdiMagnify, mdiArrowTopRight, mdiArrowLeft, mdiDownload, mdiUpload, mdiCheckCircleOutline, mdiAlertCircleOutline, mdiClose, mdiContentCopy, mdiTrashCanOutline, mdiCubeOutline, mdiArrowRight, mdiCogOutline, mdiRefresh, mdiCheck, mdiChevronRight, mdiInformationOutline, mdiMenu } from '@mdi/js';
-import type { Category, Component, Configuration, Database, InventoryPC, Placement, System } from '../shared/types';
+import type { Category, Component, Configuration, Database, InventoryPC, Placement, System, WorkspaceState } from '../shared/types';
 import { categories } from '../shared/types';
 import { checkConfiguration } from '../shared/compatibility';
 import { stockReadiness, installedConfiguration } from '../shared/inventory';
@@ -60,7 +61,7 @@ watch([activeThemeName,activeThemeDefinition],()=>{
 function changeAppearance(event:Event){const value=(event.target as HTMLSelectElement).value;if(isThemePreference(value))void saveAppearance(value).catch(error=>toast(String(error.message)));}
 const db=ref<Database>({components:[],systems:[],configurations:[],pcs:[],inventory:[],requirementsSets:[],installationLocations:[]});
 const transitionsWorkspace=ref<InstanceType<typeof TransitionsWorkspace>|null>(null);
-const settingsWorkspace=ref<{hasUnsavedChanges:()=>boolean;confirmDiscard:()=>boolean}|null>(null);
+const settingsWorkspace=ref<InstanceType<typeof SettingsWorkspace>|null>(null);
 const identifySource=ref<string|null>(null),identifyEditor=ref<InstanceType<typeof ComponentIdentificationDialog>|null>(null);
 const mergeSources=ref<string[]|null>(null),mergeEditor=ref<InstanceType<typeof ComponentMergeDialog>|null>(null);
 const catalogMaintenance=ref<InstanceType<typeof CatalogMaintenance>|null>(null);
@@ -68,9 +69,9 @@ const installationsWorkspace=ref<InstanceType<typeof InstallationsWorkspace>|nul
 const inventoryWorkspace=ref<InstanceType<typeof InventoryWorkspace>|null>(null);
 const recoveryRequired=ref(false);
 const revision=ref(''), editorRevision=ref(''), configRevision=ref(''), editorOriginal=ref('');
-const restoreFile=ref<File|null>(null), restorePreview=ref<{counts:Record<string,number>;revision:string;transitionPlans:number;archivedInventory:number;backupRevision:string}|null>(null), restoreBackup=ref<unknown>(null), spreadsheetSafe=ref(true);
+const restoreFile=ref<File|null>(null), restorePreview=ref<{counts:Record<string,number>;revision:string;transitionPlans:number;archivedInventory:number;catalogChoiceLists:number;backupRevision:string}|null>(null), restoreBackup=ref<unknown>(null), spreadsheetSafe=ref(true);
 const loading=ref(true), failure=ref(''), busy=ref(false), notices=ref<string[]>([]);
-const refreshEpoch=ref(0);
+let workspacePublication=0;
 function closeMobileNav(){if(!smAndDown.value)return;navigationOpen.value=false;nextTick(()=>document.getElementById('mobile-nav-toggle')?.focus());}
 const catalogView=ref('components'),familyFilter=ref(''),familyGrouped=ref(false),duplicateModelsOnly=ref(false);
 const familyKey=(c:Component)=>JSON.stringify([c.manufacturer.trim().toLowerCase(),c.family?.trim().toLowerCase()||'']);
@@ -105,8 +106,24 @@ const navigation=[{name:'Configurations',icon:mdiViewDashboardOutline},{name:'Co
 const uid=()=>crypto.randomUUID();
 const clone=<T,>(v:T):T=>v===undefined?v:JSON.parse(JSON.stringify(v));
 function toast(text:string){notices.value.push(text);}
-async function api(url:string,options:RequestInit={}){const r=await fetch(url,{...options,headers:{'Content-Type':'application/json',...options.headers}});const result=await r.json();if(!r.ok)throw Error(result.error||'Request failed');const next=r.headers.get('X-Workspace-Revision');if(next)revision.value=next;return result;}
-async function load(){try{const state=await api('/api/state');revision.value=state.revision;recoveryRequired.value=!!state.recoveryRequired;const {revision:_,recoveryRequired:__,...data}=state;db.value=data;failure.value='';}catch(e){failure.value=String(e);}finally{loading.value=false;}}
+async function api(url:string,options:RequestInit={}){const r=await fetch(url,{...options,headers:{'Content-Type':'application/json',...options.headers}});const result=await r.json();if(!r.ok)throw Error(result.error||'Request failed');return result;}
+function applyWorkspaceState({revision:nextRevision,recoveryRequired:needsRecovery,...data}:WorkspaceState){
+ workspacePublication++;
+ db.value=data;revision.value=nextRevision;recoveryRequired.value=!!needsRecovery;
+ failure.value='';loading.value=false;
+}
+async function load(){
+ const request=++workspacePublication;
+ try{
+  const state=await readWorkspaceState();
+  if(request===workspacePublication)applyWorkspaceState(state);
+ }catch(error){
+  if(request!==workspacePublication)return;
+  if(loading.value||failure.value)failure.value=String(error);
+  else toast(error instanceof Error?error.message:String(error));
+  loading.value=false;
+ }
+}
 async function saveRecord(collection:string,record:{id:string},expected=editorRevision.value){if(busy.value)return false;busy.value=true;try{await api(`/api/${collection}/${record.id}`,{method:'PUT',headers:{'If-Match':expected},body:JSON.stringify(record)});await load();if(collection!=='configurations'&&configRevision.value===expected)configRevision.value=revision.value;return true;}catch(e){toast(String(e));return false;}finally{busy.value=false;}}
 function confirmWorkspaceDiscard(){
  const workspaces=[identifyEditor.value,mergeEditor.value,transitionsWorkspace.value,recordTable2.value,recordTable3.value,settingsWorkspace.value,catalogMaintenance.value,installationsWorkspace.value,inventoryWorkspace.value];
@@ -240,12 +257,16 @@ async function deleteRecord(){if(!confirmDelete.value)return;busy.value=true;try
 
 const editorDirty=computed(()=>{const d=componentDraft.value||systemDraft.value||pcDraft.value;return !!d&&(JSON.stringify(d)!==editorOriginal.value||!!componentDataEditor.value?.hasPendingChanges());});
 function closeEditor(kind:'component'|'system'|'pc'){if(busy.value)return;if(editorDirty.value&&!window.confirm('Discard unsaved changes?'))return;if(kind==='component')componentDraft.value=null;else if(kind==='system')systemDraft.value=null;else pcDraft.value=null;}
-async function refreshWorkspace(){if(!confirmWorkspaceDiscard())return;working.value=null;componentDraft.value=null;systemDraft.value=null;pcDraft.value=null;refreshEpoch.value++;await load();}
+async function refreshWorkspace(){
+ if(loading.value||!confirmWorkspaceDiscard())return;
+ loading.value=true;working.value=null;componentDraft.value=null;systemDraft.value=null;pcDraft.value=null;
+ await load();
+}
 
 function hasPendingChanges(){return !!(identifyEditor.value?.hasUnsavedChanges()||mergeEditor.value?.hasUnsavedChanges()||transitionsWorkspace.value?.hasUnsavedChanges()||recordTable2.value?.hasUnsavedChanges()||recordTable3.value?.hasUnsavedChanges()||settingsWorkspace.value?.hasUnsavedChanges()||dirty.value||editorDirty.value||catalogMaintenance.value?.hasUnsavedChanges()||inventoryWorkspace.value?.hasUnsavedChanges()||installationsWorkspace.value?.hasUnsavedChanges());}
 function beforeUnload(e:BeforeUnloadEvent){if(busy.value||importing.value||hasPendingChanges()){e.preventDefault();e.returnValue='';}}
 const removeNativeCloseDecision=installNativeCloseDecision(()=>{
- if(busy.value||importing.value)return false;
+ if(busy.value||importing.value||settingsWorkspace.value?.isBusy())return false;
  return !hasPendingChanges()||window.confirm('Discard unsaved changes and close PC Workbench?');
 });
 onBeforeUnmount(removeNativeCloseDecision);
@@ -294,14 +315,14 @@ onBeforeUnmount(()=>workspaceHistory.stop());
    <v-btn id="mobile-nav-toggle" :icon="mdiMenu" variant="text" aria-label="Toggle navigation" aria-controls="workspace-navigation" :aria-expanded="navigationOpen" @click="navigationOpen=!navigationOpen" />
    <nav aria-label="Breadcrumb"><v-breadcrumbs :items="breadcrumbItems" /></nav>
    </div>
-   <div class="workspace-app-actions"><label class="appearance-control"><span class="sr-only">Appearance</span><select :disabled="!!appearanceDraft||!settingsReady" :value="themePreference" aria-label="Appearance" @change="changeAppearance"><option value="system">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option></select></label><v-btn variant="text" :icon="mdiRefresh" aria-label="Reload workspace" @click="refreshWorkspace" /></div>
+   <div class="workspace-app-actions"><label class="appearance-control"><span class="sr-only">Appearance</span><select :disabled="!!appearanceDraft||!settingsReady" :value="themePreference" aria-label="Appearance" @change="changeAppearance"><option value="system">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option></select></label><v-btn variant="text" :icon="mdiRefresh" aria-label="Reload workspace" :disabled="loading" @click="refreshWorkspace" /></div>
   </v-app-bar>
   <v-main id="main-content" class="workspace-main" tabindex="-1" aria-label="Workspace content">
-   <div v-if="loading" class="loading-state"><v-progress-circular indeterminate color="primary" /><p>Opening your workbench…</p></div>
+   <div v-if="loading" class="loading-state" role="status"><v-progress-circular indeterminate color="primary" /><p>Loading workspace…</p></div>
    <div v-else-if="failure" class="page-content"><v-alert type="error" role="alert" title="Cannot connect to the local server">{{failure}}<br>Start the app with pnpm dev or pnpm start.</v-alert><v-btn class="mt-4" @click="load">Retry</v-btn></div>
-   <div v-else :key="refreshEpoch" class="page-content"><v-alert v-if="recoveryRequired" type="error" role="alert" class="mb-6" title="Workspace recovery required">A disk operation could not finish safely. Edits are blocked. Stop and restart the local server to process recovery before continuing.</v-alert>
+   <div v-else class="page-content"><v-alert v-if="recoveryRequired" type="error" role="alert" class="mb-6" title="Workspace recovery required">A disk operation could not finish safely. Edits are blocked. Stop and restart the local server to process recovery before continuing.</v-alert>
     <div v-if="relatedTrail.length" class="detail-back"><button type="button" @click="backToRelated"><v-icon :icon="mdiArrowLeft" aria-hidden="true" size="16" />Back to {{relatedTrail[relatedTrail.length-1].page}}</button></div>
-    <SettingsWorkspace v-if="page==='Settings'" ref="settingsWorkspace" />
+    <SettingsWorkspace v-if="page==='Settings'" ref="settingsWorkspace" :choices="db.catalogChoices" :revision="revision" @workspace="applyWorkspaceState" />
     <TransitionsWorkspace v-else-if="page==='Configuration transitions'" ref="transitionsWorkspace" :db="db" :revision="revision" @edit-component="editComponent" @edit-pc="editPC" @reload="load" @open-installations="navigate('Installations')" @notify="toast" @open-related="openRelated" />
     <v-form v-else-if="working" ref="configurationForm" :disabled="busy" validate-on="blur" @submit.prevent="saveConfig">
      <div class="detail-back"><button type="button" @click="navigate('Configurations')"><v-icon aria-hidden="true" :icon="mdiArrowLeft" size="16" />All configurations</button><span>{{dirty?'Unsaved changes':'Saved'}}</span></div>
@@ -353,7 +374,7 @@ onBeforeUnmount(()=>workspaceHistory.stop());
     </template>
 
     <template v-else-if="page==='Data & imports'">
-     <div class="page-heading"><div><div class="eyebrow">YOUR WORK. YOUR DATA.</div><h1>Data & imports</h1><p>Local SQLite storage with portable CSV imports, exports and complete backups.</p></div><v-btn variant="outlined" :prepend-icon="mdiDownload" href="/api/backup">Download JSON backup</v-btn></div><div class="data-grid"><section class="panel data-section"><h2>Export your workspace</h2><v-switch v-model="spreadsheetSafe" label="Spreadsheet-safe exports (disable for exact round-trip)" color="primary" /><p>Each collection is stored locally in SQLite and can be exported as CSV. Nested specifications, allocations and movement history use JSON inside CSV cells.</p><a v-for="collection in ['components','systems','requirementsSets','configurations','installationLocations','pcs','inventory']" :key="collection" :href="`/api/export/${collection}?spreadsheet=${spreadsheetSafe}`" class="export-row"><v-icon aria-hidden="true" :icon="mdiDatabaseOutline" size="20" /><div><strong>{{collection}}.csv</strong><small>Editable, round-trip compatible</small></div><v-icon aria-hidden="true" :icon="mdiDownload" size="20" /></a><a :href="`/api/export/movements?spreadsheet=${spreadsheetSafe}`" class="export-row"><v-icon aria-hidden="true" :icon="mdiDownload" size="20" /><div><strong>movements.csv</strong><small>Flat inventory movement history · export only</small></div><v-icon aria-hidden="true" :icon="mdiDownload" size="20" /></a></section><CsvImport :revision="revision" @reload="load" @notify="toast" @busy="v=>importing=v" /></div><section class="panel data-section control-stack mt-6"><h2>Restore a whole workspace</h2><p>Validate all collections together before replacing data. Restoration preserves the backup’s allocations and history and saves a safety copy of the current workspace.</p><v-file-input v-model="restoreFile" label="JSON backup" accept=".json,application/json" @update:model-value="restorePreview=null" /><v-btn variant="outlined" :disabled="!restoreFile" @click="previewRestore">Validate & preview</v-btn><template v-if="restorePreview"><p class="mt-4">Replacement record counts (including {{restorePreview.transitionPlans}} transition plans/drafts and {{restorePreview.archivedInventory||0}} deleted inventory records):</p><span v-for="(count,name) in restorePreview.counts" :key="name" class="category-tag mr-2">{{name}}: {{count}}</span><v-btn color="error" class="mt-4 d-block" :loading="busy" @click="commitRestore">Restore workspace</v-btn></template></section><section class="panel source-section"><span class="config-icon"><v-icon aria-hidden="true" :icon="mdiCubeOutline" size="25" /></span><div><h2>PCPartPicker page importer</h2><p>Convert locally saved PCPartPicker product HTML containing Product JSON-LD into a component CSV. The importer extracts name, brand and source; engineering specifications need manual verification.</p><code>pnpm import:pcpartpicker ./product.html --category CPU --output ./parts.csv</code><p class="source-note">No live database crawler is included. Saved pages without structured Product data will return a clear error. See the README for supported formats.</p></div></section>
+     <div class="page-heading"><div><div class="eyebrow">YOUR WORK. YOUR DATA.</div><h1>Data & imports</h1><p>Local SQLite storage with portable CSV imports, exports and complete backups.</p></div><v-btn variant="outlined" :prepend-icon="mdiDownload" href="/api/backup">Download JSON backup</v-btn></div><div class="data-grid"><section class="panel data-section"><h2>Export your workspace</h2><v-switch v-model="spreadsheetSafe" label="Spreadsheet-safe exports (disable for exact round-trip)" color="primary" /><p>Each collection is stored locally in SQLite and can be exported as CSV. Nested specifications, allocations and movement history use JSON inside CSV cells.</p><a v-for="collection in ['components','systems','requirementsSets','configurations','installationLocations','pcs','inventory']" :key="collection" :href="`/api/export/${collection}?spreadsheet=${spreadsheetSafe}`" class="export-row"><v-icon aria-hidden="true" :icon="mdiDatabaseOutline" size="20" /><div><strong>{{collection}}.csv</strong><small>Editable, round-trip compatible</small></div><v-icon aria-hidden="true" :icon="mdiDownload" size="20" /></a><a :href="`/api/export/movements?spreadsheet=${spreadsheetSafe}`" class="export-row"><v-icon aria-hidden="true" :icon="mdiDownload" size="20" /><div><strong>movements.csv</strong><small>Flat inventory movement history · export only</small></div><v-icon aria-hidden="true" :icon="mdiDownload" size="20" /></a></section><CsvImport :revision="revision" @reload="load" @notify="toast" @busy="v=>importing=v" /></div><section class="panel data-section control-stack mt-6"><h2>Restore a whole workspace</h2><p>Validate all collections together before replacing data. Restoration preserves the backup’s allocations and history and saves a safety copy of the current workspace.</p><v-file-input v-model="restoreFile" label="JSON backup" accept=".json,application/json" @update:model-value="restorePreview=null" /><v-btn variant="outlined" :disabled="!restoreFile" @click="previewRestore">Validate & preview</v-btn><template v-if="restorePreview"><p class="mt-4">Replacement record counts (including {{restorePreview.transitionPlans}} transition plans/drafts and {{restorePreview.archivedInventory||0}} deleted inventory records):</p><span v-for="(count,name) in restorePreview.counts" :key="name" class="category-tag mr-2">{{name}}: {{count}}</span><p class="mt-4">{{restorePreview.catalogChoiceLists?`The backup includes custom hardware choices for ${restorePreview.catalogChoiceLists} ${restorePreview.catalogChoiceLists===1?'list':'lists'}.`:'Hardware choice lists will use built-in suggestions.'}}</p><v-btn color="error" class="mt-4 d-block" :loading="busy" @click="commitRestore">Restore workspace</v-btn></template></section><section class="panel source-section"><span class="config-icon"><v-icon aria-hidden="true" :icon="mdiCubeOutline" size="25" /></span><div><h2>PCPartPicker page importer</h2><p>Convert locally saved PCPartPicker product HTML containing Product JSON-LD into a component CSV. The importer extracts name, brand and source; engineering specifications need manual verification.</p><code>pnpm import:pcpartpicker ./product.html --category CPU --output ./parts.csv</code><p class="source-note">No live database crawler is included. Saved pages without structured Product data will return a clear error. See the README for supported formats.</p></div></section>
     </template>
    </div>
   </v-main>

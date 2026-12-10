@@ -2,11 +2,17 @@
 import {useErrorFeedback} from './form-feedback';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import AppearanceSettings from './AppearanceSettings.vue';
+import CatalogChoicesSettings from './CatalogChoicesSettings.vue';
 import { appearanceDirty, cancelAppearancePreview, cloneSettings, settingsRequest } from './appearance';
+import type { CatalogChoices } from '../shared/catalog-choices';
 import type { AppSettings, AppSettingsSnapshot } from '../shared/settings';
+import type { WorkspaceState } from '../shared/types';
 
 interface StoragePreview { value:AppSettings;exists:boolean;hasDatabase:boolean;hasLegacyCsv:boolean;lockPresent:boolean }
+defineProps<{ choices?:CatalogChoices;revision:string }>();
+const emit=defineEmits<{workspace:[state:WorkspaceState]}>();
 const appearance=ref<{hasUnsavedChanges:()=>boolean;isBusy:()=>boolean}|null>(null);
+const catalogChoices=ref<InstanceType<typeof CatalogChoicesSettings>|null>(null);
 const snapshot=ref<AppSettingsSnapshot|null>(null),draft=ref<AppSettings|null>(null),preview=ref<StoragePreview|null>(null);
 const busy=ref(false),loading=ref(true),error=ref(''),notice=ref('');
 const appDirty=computed(()=>!!draft.value&&!!snapshot.value&&JSON.stringify(draft.value)!==JSON.stringify(snapshot.value.value));
@@ -31,13 +37,14 @@ async function save() {
     notice.value=snapshot.value.restartRequired?'App settings saved. Restart the application to use the new configuration.':'App settings saved. Environment overrides still determine any overridden values.';
   }catch(e){error.value=e instanceof Error?e.message:String(e);}finally{busy.value=false;}
 }
-function hasUnsavedChanges(){return busy.value||appDirty.value||appearanceDirty.value||!!appearance.value?.hasUnsavedChanges();}
+function isBusy(){return busy.value||!!appearance.value?.isBusy()||!!catalogChoices.value?.isBusy();}
+function hasUnsavedChanges(){return isBusy()||appDirty.value||appearanceDirty.value||!!appearance.value?.hasUnsavedChanges()||!!catalogChoices.value?.hasUnsavedChanges();}
 function confirmDiscard(){
-  if(busy.value||appearance.value?.isBusy())return false;
-  if(hasUnsavedChanges()&&!window.confirm('Discard unsaved settings and appearance previews?'))return false;
+  if(isBusy())return false;
+  if(hasUnsavedChanges()&&!window.confirm('Discard unsaved settings?'))return false;
   cancelAppearancePreview();return true;
 }
-defineExpose({hasUnsavedChanges,confirmDiscard});
+defineExpose({hasUnsavedChanges,confirmDiscard,isBusy});
 onMounted(reload);
 onBeforeUnmount(cancelAppearancePreview);
 useErrorFeedback(error);
@@ -46,6 +53,7 @@ useErrorFeedback(error);
 <template>
   <div class="settings-workspace">
     <div class="page-heading"><div><div class="eyebrow">YOUR WORKSPACE. YOUR PREFERENCES.</div><h1>Settings</h1><p>Keep portable workspace data separate from your user preferences and local app configuration.</p></div></div>
+    <CatalogChoicesSettings ref="catalogChoices" :choices="choices" :revision="revision" @workspace="state=>emit('workspace',state)" />
     <AppearanceSettings ref="appearance" />
     <section class="panel settings-section" aria-labelledby="app-settings-title" :aria-busy="loading||busy">
       <h2 id="app-settings-title">App settings · Storage & runtime</h2>
