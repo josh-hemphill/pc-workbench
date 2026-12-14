@@ -10,12 +10,12 @@ function clearPhysicalBindings(allocation:StockAllocation){
   for(const field of ['coolingConnections','bayTargetIds','sataDataConnections','sataPowerConnections','sffConnections'] as const)delete allocation[field];
 }
 
-function event(stock: StockRecord, action: StockEvent['action'], quantity: number, db: Database, allocation?: StockAllocation, notes = '', linkage: Pick<StockEvent, 'sourceAllocationId' | 'targetStockId'> = {}) {
+function event(stock: StockRecord, action: StockEvent['action'], quantity: number, db: Database, allocation?: StockAllocation, notes = '', linkage: Pick<StockEvent, 'sourceAllocationId' | 'targetStockId'> = {}, prefix = '') {
   const reservation=allocation?`Owner: ${allocation.owner||'unassigned'}; work order: ${allocation.workOrder||'none'}; needed by: ${allocation.dueAt||'none'}; expiry: ${allocation.expiresAt||'none'}. `:'';
   stock.history.push({
     id: randomUUID(), at: new Date().toISOString(), action, quantity,
     pcId: allocation?.pcId || '', pcName: db.pcs.find(p => p.id === allocation?.pcId)?.name || '',
-    allocationId: allocation?.id || '', notes: (reservation+notes).slice(0, 10000), ...linkage,
+    allocationId: allocation?.id || '', notes: (prefix+reservation+notes).slice(0, 10000), ...linkage,
   });
 }
 
@@ -113,10 +113,24 @@ export function applyStockOperation(original: StockRecord, input: unknown, db: D
       } else {
         if (action.action === 'release' && allocation.state !== 'reserved') throw Error('Only reservations can be released. Use Remove for installed components.');
         if (action.action === 'remove' && allocation.state !== 'installed') throw Error('Only installed components can be removed. Use Release for reservations.');
+        let returnNote = '';
+        if (action.action === 'remove') {
+          const destination = action.destinationLocation;
+          if (action.version === 2) {
+            if (!action.returnIntent || destination === undefined) throw Error('Choose a return destination or explicitly select Unknown.');
+            if (action.returnIntent === 'unknown' ? destination !== '' : !destination.trim()) throw Error('Return destination does not match the selected choice.');
+            if (action.returnIntent === 'home' && destination !== stock.location) throw Error('The stock home changed. Review the return again.');
+            returnNote = action.returnIntent === 'unknown' ? 'Destination explicitly unknown. ' :
+              `Confirmed ${action.returnIntent === 'home' ? 'stock home' : 'destination'}: ${destination}. `;
+          } else {
+            if (action.returnIntent) throw Error('Use version 2 to specify return intent.');
+            if (destination === undefined) returnNote = 'Assumed stock home (destination omitted). ';
+          }
+        }
         const destinationLocation = action.action === 'remove' ? action.destinationLocation ?? stock.location : stock.location;
         const disposition = action.action === 'remove' ? action.disposition ?? stock.condition : stock.condition;
         const partial=action.quantity<allocation.quantity;
-        event(stock, action.action, action.quantity, db, allocation, `${allocation.role}; ${allocation.mount}; prior wiring ${JSON.stringify(mapStorageBindings(allocation))}; returned to ${destinationLocation || 'unrecorded stock location'}, ${disposition}.${partial?' Partial allocation recovery: reassign individual bays and wiring for the remaining units.':''} ${action.notes}`);
+        event(stock, action.action, action.quantity, db, allocation, `${allocation.role}; ${allocation.mount}; prior wiring ${JSON.stringify(mapStorageBindings(allocation))}; returned to ${destinationLocation || 'unrecorded stock location'}, ${disposition}.${partial?' Partial allocation recovery: reassign individual bays and wiring for the remaining units.':''} ${action.notes}`, {}, returnNote);
         allocation.quantity -= action.quantity; allocation.updatedAt = now;
         if(partial)clearPhysicalBindings(allocation);
         if (!allocation.quantity) stock.allocations = stock.allocations.filter(a => a.id !== allocation.id);

@@ -144,7 +144,7 @@ test("equipment locations search hierarchy labels and filter descendants without
       0,
     );
     assert.deepEqual(
-      filterEquipmentSystems(db, "", "__unlinked").map((s) => s.id),
+      filterEquipmentSystems(db, "", null).map((s) => s.id),
       ["legacy"],
     );
     assert.equal(filterEquipmentSystems(db, "building a").length, 2);

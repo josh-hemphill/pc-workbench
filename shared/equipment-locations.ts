@@ -1,27 +1,27 @@
 import type { Database, System } from "./types.ts";
-import { installationLocationIds, locationPath } from "./installations.ts";
-export function equipmentLocation(system: System, db: Database): string {
-  return system.installationLocationId
-    ? locationPath(system.installationLocationId, db) || "Missing location"
-    : system.location.trim() || "Unlinked location";
+import { assignment, noLink, locationLabels } from "./location-context.ts";
+import { installationLocationIds } from "./installations.ts";
+export function equipmentLocation(system: System, db: Database, labels = locationLabels(db)): string {
+  return assignment(system, labels, "Unlinked").label;
 }
 export function filterEquipmentSystems(
   db: Database,
   search = "",
-  locationId = "",
+  locationId: string | null = "",
   descendants = true,
 ): System[] {
-  const locations = locationId && locationId !== "__unlinked"
+  const locations = locationId
     ? installationLocationIds(locationId, db, descendants)
     : null;
+  const labels = locationLabels(db);
   const query = search.trim().toLowerCase();
   return db.systems.filter((system) =>
-    (!locationId ||
-      (locationId === "__unlinked"
+    (locationId === "" ||
+      (locationId === null
         ? !system.installationLocationId
         : locations!.has(system.installationLocationId || ""))) &&
     `${system.name} ${
-      equipmentLocation(system, db)
+      equipmentLocation(system, db, labels)
     } ${system.location} ${system.description}`.toLowerCase().includes(query)
   );
 }
@@ -31,17 +31,18 @@ export function groupEquipmentSystems(
   grouped: boolean,
 ) {
   if (!grouped) return [{ id: "all", label: "All equipment", systems }];
+  const labels = locationLabels(db);
   const groups = new Map<
     string,
     { id: string; label: string; systems: System[] }
   >();
   for (const system of systems) {
-    const id = system.installationLocationId || "__unlinked";
+    const id = system.installationLocationId ? "node:" + system.installationLocationId : noLink;
     const group = groups.get(id) ||
       {
         id,
         label: system.installationLocationId
-          ? equipmentLocation(system, db)
+          ? labels.get(system.installationLocationId) || equipmentLocation(system, db, labels)
           : "Unlinked locations",
         systems: [],
       };

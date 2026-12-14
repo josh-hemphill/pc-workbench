@@ -4,6 +4,8 @@
 
 Open **Installations → Location operations**. Filter by a structured installation location, optionally including descendants, lifecycle status, attention, or installed Repair/Quarantined parts. **Unassigned PCs** includes PCs with a legacy free-text location but no structured assignment; that text is displayed separately.
 
+A former assignment requires a recorded departure from that ID. A return to the same ID can match both current and former filters. Descendants follow today's hierarchy, even for older moves. Search captured paths to find a renamed or deleted location. Unassigned always refers to the current state.
+
 Search matches PC names/serials, location paths, recorded equipment systems, pinned requirements-set/revision names, and equipment connection names. Equipment is taken from actual build settings and pinned installation requirements; mutable configuration templates are displayed as plans, not physical truth.
 
 Installed and reserved totals count allocation quantities independently. Repair details show currently installed affected components, serial/lot identity and repair/return references. Removed repair stock stays at its stock location and does not appear installed in its former PC. Retired PCs remain visible when requested but are excluded from the attention workload. Parts-only PCs remain in the salvage workload.

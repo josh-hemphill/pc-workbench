@@ -36,7 +36,10 @@ export type Collection=keyof typeof schemas;
 export const stockActionSchema=z.discriminatedUnion('action',[
  z.object({action:z.literal('consume'),quantity:z.number().int().min(1).max(1000000),pcId:z.union([id,z.literal('')]).default(''),actor:str.default(''),workOrder:str.default(''),notes:str.refine(value=>!!value.trim(),'Record a reason for consumable usage')}).strict(),
  z.object({action:z.enum(['reserve','install']),pcId:id,quantity,plannedPlacementId:str.default(''),slotId:str.optional(),role:z.enum(['boot','data','general']).optional(),mount:mount.optional(),...binding,...reservation,notes:str.default('')}).strict(),
- z.object({action:z.enum(['install-reserved','release','remove']),allocationId:id,quantity,notes:str.default(''),destinationLocation:str.optional(),disposition:condition.optional(),actor:str.optional()}).strict(),
+ z.object({action:z.enum(['install-reserved','release']),allocationId:id,quantity,notes:str.default(''),destinationLocation:str.optional(),disposition:condition.optional(),actor:str.optional()}).strict(),
+ z.object({action:z.literal('remove'),allocationId:id,quantity,notes:str.default(''),destinationLocation:str.optional(),disposition:condition.optional(),actor:str.optional(),
+   version:z.union([z.literal(1),z.literal(2)]).optional(),returnIntent:z.enum(['home','other','unknown']).optional()
+ }).strict(),
  z.object({action:z.literal('configure'),allocationId:id,slotId:str,role:z.enum(['boot','data','general']),mount,...binding,...reservation,notes:str.default('')}).strict()
 ]);
 export type StockAction=z.infer<typeof stockActionSchema>;
