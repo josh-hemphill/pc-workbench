@@ -1,3 +1,4 @@
+import { reactive } from 'vue';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { seed } from '../server/seed.ts';
@@ -49,6 +50,19 @@ test('requirements schema rejects duplicate revisions and equipment identities; 
 });
 test('hierarchy helpers terminate on cyclic drafts instead of freezing the editor',()=>{
  const {db,pc}=setup();db.installationLocations=[location('a','b','Room'),location('b','a','Site')];pc.installationLocationId='a';assert.equal(installationPCs('a',db).length,1);assert.ok(locationPath('a',db).includes('a'));
+});
+
+test('reactive reports compare a pinned installation without cloning a Vue proxy',()=>{
+ const {db,pc}=setup();
+ const bench={...location('bench'),requirementSetId:'microscopy',requirementRevision:1,requirementSnapshot:structuredClone(version)};
+ db.installationLocations=[bench];
+ pc.installationLocationId=bench.id;
+ pc.snapshot={at:version.at,configuration:installedConfiguration(pc,db),components:[],
+   system:structuredClone(db.systems[0]),installation:installationSnapshot(pc,db)};
+ const live=reactive(db);
+ assert.equal(commissioningDrift(live.pcs[0],live),false);
+ live.installationLocations[0].name='Changed';
+ assert(checkInstalledPC(live.pcs[0],live).findings.some(f=>f.detail.includes('path changed')));
 });
 
 test('commissioning captures installation context and detects moves without following new requirement revisions',()=>{

@@ -7,11 +7,12 @@ import {parse} from 'csv-parse/sync';
 import {stringify} from 'csv-stringify/sync';
 import {seed} from '../server/seed.ts';
 import {Store, encodeCSV} from '../server/store.ts';
+import {previewImport} from '../server/csv-preview.ts';
 import {createApp} from '../server/app.ts';
 import {savePCRecord} from '../server/pc-lifecycle.ts';
 import {applyStockOperation} from '../server/inventory.ts';
 import {registerUnsurveyedPCs} from '../server/hardware-survey.ts';
-import {assignment, locationReview, locationChoices, locationSuggestions, matchedLocation, noLink, occupancy, scopeChoices, scopeId} from '../shared/location-context.ts';
+import {assignment, locationLabels, locationReview, locationChoices, locationSuggestions, matchedLocation, noLink, occupancy, scopeChoices, scopeId} from '../shared/location-context.ts';
 import {installationParts, installationSnapshot} from '../shared/installations.ts';
 import {locationMatches} from '../shared/inspection.ts';
 import {distributionVacancies} from '../shared/location-operations.ts';
@@ -30,11 +31,11 @@ function fixture(){
 }
 test('notes, paths, current scope and selected planner membership are independent',()=>{
   const db=fixture(),pc=db.pcs[0];
-  assert.equal(assignment(pc,db).label,'Unassigned');
+  assert.equal(assignment(pc,locationLabels(db)).label,'Unassigned');
   const scenario={...newTransitionScenario(),locationId:'a',pcIds:[pc.id]};
   assert.equal(transitionMatches(db,scenario).length,0);
   assert.equal(planTransition(db,scenario).pcs[0].location,'Unassigned');
-  assert.equal(assignment({...pc,installationLocationId:'lost'},db).state,'missing');
+  assert.equal(assignment({...pc,installationLocationId:'lost'},locationLabels(db)).state,'missing');
   assert.deepEqual(locationChoices(db).map(c=>c.title),['Imaging lab · a','Bench B','Imaging lab · c']);
   db.pcs[0]=savePCRecord({...pc,installationLocationId:''},db);
   assert.equal(db.pcs[0].locationHistory,undefined);
@@ -62,6 +63,25 @@ test('real IDs never select or group the unlinked and unassigned buckets',()=>{
   assert.deepEqual(filterEquipmentSystems(db,'','__unlinked'),[db.systems[0]]);
   assert.deepEqual(filterEquipmentSystems(db,'',scopeId(noLink)),[db.systems[1]]);
   assert.equal(groupEquipmentSystems(db.systems,db,true).length,2);
+});
+
+test('literal paths cannot impersonate filter actions, assignment states or duplicate path labels',()=>{
+  const db=fixture();
+  db.installationLocations=[node('a','Unassigned'),node('b','Twin'),node('c','Twin'),node('d','Twin · b'),
+    node('e','Unassigned PCs'),node('f','All locations'),node('g',' unlinked '),node('h','All installations')];
+  const choices=scopeChoices(db,'Unassigned PCs');
+  assert.equal(new Set(choices.map(c=>c.title)).size,choices.length);
+  const labels=locationLabels(db);
+  assert.equal(assignment({...db.pcs[0],installationLocationId:'a'},labels).label,'Unassigned · a');
+  assert.equal(assignment(db.pcs[0],labels).label,'Unassigned');
+  assert.equal(locationChoices(db,n=>n.id==='b')[0].title,'Twin · b');
+  assert.equal(labels.get('d'),'Twin · b · d');
+  assert.equal(labels.get('h'),'All installations · h');
+  db.pcs[0].installationLocationId='b';
+  const moved=savePCRecord({...db.pcs[0],installationLocationId:'c'},db);
+  assert.match(moved.timeline!.at(-1)!.summary,/Twin \(b\) → Twin \(c\)/);
+  assert.equal(moved.locationHistory!.at(-1)!.fromPath,'Twin');
+  assert.notEqual(labels.get('g')?.trim().toLowerCase(),'unlinked');
 });
 
 test('suggestions deduplicate by case and whitespace without modifying stored text or using notes as bins',()=>{
@@ -127,6 +147,44 @@ test('legacy startup keeps ambiguous notes unassigned until reviewed IDs survive
   } finally {store?.close();rmSync(dir,{recursive:true,force:true});}
 });
 
+test('an in-scope move retains pins, history, quantities and plan selections through CSV, restart and restore',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'location-plan-'));
+  let store:Store|undefined;
+  try {
+    const db=fixture(),pc=db.pcs[0];
+    const pin={revision:1,at:'2025-01-01T00:00:00Z',name:'Pinned',description:'',connections:[]};
+    db.requirementsSets=[{id:'pin',name:'Pinned',description:'',versions:[pin]}];
+    db.installationLocations=[node('parent'),node('a','Left','parent'),
+      {...node('b','Right','parent'),requirementSetId:'pin',requirementRevision:1,requirementSnapshot:pin}];
+    pc.installationLocationId='a';
+    db.inventory=[{id:'lot',tracking:'bulk',componentId:'ram',quantity:3,condition:'Serviceable',location:'Shelf',
+      assetTag:'',serial:'',notes:'',history:[],allocations:[]}];
+    store=new Store(dir);
+    store.restore(db);
+    const scenario={...newTransitionScenario(),locationId:'parent',pcIds:[pc.id]};
+    store.savePlan({id:'plan',scenario,draft:null,workspaceRevision:store.revision,draftWorkspaceRevision:''},'missing');
+    store.replace('pcs',[savePCRecord({...store.db.pcs[0],installationLocationId:'b'},store.db)]);
+    const saved=JSON.stringify(store.backup());
+    for(const collection of ['pcs','systems','installationLocations','requirementsSets','inventory'] as const){
+      const preview=previewImport(store,collection,encodeCSV(collection,store.db[collection]),2);
+      assert(preview.valid,preview.error);
+      store.replace(collection,preview.candidate);
+    }
+    store.close();
+    store=new Store(dir);
+    const reopened=store.backup();
+    assert.deepEqual(JSON.parse(JSON.stringify(reopened)),JSON.parse(saved));
+    store.restore(JSON.parse(saved));
+    assert.deepEqual(store.plans()[0].scenario?.pcIds,[pc.id]);
+    assert.notEqual(store.plans()[0].workspaceRevision,store.revision);
+    assert.deepEqual(transitionMatches(store.db,scenario).map(p=>p.id),[pc.id]);
+    assert.equal(store.db.installationLocations[2].requirementSnapshot?.name,'Pinned');
+    assert.equal(store.db.pcs[0].locationHistory?.at(-1)?.fromId,'a');
+    assert.equal(store.db.pcs[0].installationLocationId,'b');
+    assert.equal(store.db.inventory[0].quantity,3);
+  } finally {store?.close();rmSync(dir,{recursive:true,force:true});}
+});
+
 test('direct service vacancy and registration differ for donors, descendants and retired links',()=>{
   const db=fixture(),a=db.installationLocations[0];
   db.installationLocations[1].parentId='a';
@@ -177,6 +235,13 @@ test('discovery, relocation, deliberate and legacy removal conserve stock and re
     assert.equal(stock.location,'');
     assert.equal(next.pcs[0].inspections?.[0].locationPath,'Imaging lab');
     assert.equal(installationParts('b',next)[0].allocation.quantity,2);
+    const second=structuredClone(next.pcs[0]);
+    second.id='other';
+    second.inspections![0].locationPath='Bench B';
+    const repeated={...next,pcs:[next.pcs[0],second],inventory:[{...stock,location:'Imaging lab'}]};
+    for(const pcs of [repeated.pcs,[...repeated.pcs].reverse()]){
+      assert(locationReview({...repeated,pcs}).some(row=>row.reason==='Home matches discovery text'));
+    }
     const remove={action:'remove',allocationId:stock.allocations[0].id,quantity:1,version:2};
     assert.throws(()=>applyStockOperation(stock,remove,next),/Choose/);
     assert.throws(()=>applyStockOperation(stock,{...remove,returnIntent:'home',destinationLocation:'A'},next),/stock home/);

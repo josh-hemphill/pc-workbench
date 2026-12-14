@@ -1,8 +1,8 @@
 import type { Database, System } from "./types.ts";
-import { assignment, noLink, locationChoices } from "./location-context.ts";
+import { assignment, noLink, locationLabels } from "./location-context.ts";
 import { installationLocationIds } from "./installations.ts";
-export function equipmentLocation(system: System, db: Database): string {
-  return assignment(system, db, "Unlinked").label;
+export function equipmentLocation(system: System, db: Database, labels = locationLabels(db)): string {
+  return assignment(system, labels, "Unlinked").label;
 }
 export function filterEquipmentSystems(
   db: Database,
@@ -13,6 +13,7 @@ export function filterEquipmentSystems(
   const locations = locationId
     ? installationLocationIds(locationId, db, descendants)
     : null;
+  const labels = locationLabels(db);
   const query = search.trim().toLowerCase();
   return db.systems.filter((system) =>
     (locationId === "" ||
@@ -20,7 +21,7 @@ export function filterEquipmentSystems(
         ? !system.installationLocationId
         : locations!.has(system.installationLocationId || ""))) &&
     `${system.name} ${
-      equipmentLocation(system, db)
+      equipmentLocation(system, db, labels)
     } ${system.location} ${system.description}`.toLowerCase().includes(query)
   );
 }
@@ -30,7 +31,7 @@ export function groupEquipmentSystems(
   grouped: boolean,
 ) {
   if (!grouped) return [{ id: "all", label: "All equipment", systems }];
-  const labels = new Map(locationChoices(db).map(c => [c.value, c.title]));
+  const labels = locationLabels(db);
   const groups = new Map<
     string,
     { id: string; label: string; systems: System[] }
@@ -41,7 +42,7 @@ export function groupEquipmentSystems(
       {
         id,
         label: system.installationLocationId
-          ? labels.get(system.installationLocationId) || equipmentLocation(system, db)
+          ? labels.get(system.installationLocationId) || equipmentLocation(system, db, labels)
           : "Unlinked locations",
         systems: [],
       };

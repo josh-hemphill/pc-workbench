@@ -72,9 +72,9 @@ export function checkLocationPC(pc: InventoryPC, location: InstallationLocation,
   return report;
 }
 
-/** Capture physical assignment and its pinned requirement context with commissioning. */
+/** Snapshot JSON data from either the reactive workspace or a plain server record. */
 export function installationSnapshot(pc:InventoryPC,db:Database):InstallationSnapshot|undefined {
   const location=db.installationLocations?.find(location=>location.id===pc.installationLocationId);
   if(!location)return undefined;
-  return {locationId:location.id,path:locationPath(location.id,db),requirementSetId:location.requirementSetId,requirementRevision:location.requirementRevision,targetConfigurationId:location.targetConfigurationId,...(location.requirementSnapshot?{requirementSnapshot:structuredClone(location.requirementSnapshot)}:{})};
+  return {locationId:location.id,path:locationPath(location.id,db),requirementSetId:location.requirementSetId,requirementRevision:location.requirementRevision,targetConfigurationId:location.targetConfigurationId,...(location.requirementSnapshot?{requirementSnapshot:JSON.parse(JSON.stringify(location.requirementSnapshot))}:{})};
 }

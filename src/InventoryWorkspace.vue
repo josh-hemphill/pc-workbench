@@ -17,7 +17,7 @@ import CoolingConnectionsEditor from './CoolingConnectionsEditor.vue';
 import StorageConnectionsSummary from './StorageConnectionsSummary.vue';
 import {componentCapabilities} from '../shared/component-capabilities';
 import {mapStorageBindings} from '../shared/storage-bindings';
-import { assignment, matchedLocation } from '../shared/location-context';
+import { assignment, locationLabels, matchedLocation } from '../shared/location-context';
 
 const inspection=ref<InstanceType<typeof PCInspection>|null>(null);
 const inventoryCleanup=ref<InstanceType<typeof InventoryCleanup>|null>(null);
@@ -68,7 +68,8 @@ function openRelated(record:RelatedRecord){emit('openRelated',record);}
 defineExpose({getContext,restoreContext,openRecord:(record:RelatedRecord)=>{if(record.kind==='pc'){pcId.value=record.id;tab.value='parts';}else if(record.kind==='stock'){stockId.value=record.id;stockTab.value='allocations';}},hasUnsavedChanges:()=>inspection.value?.hasUnsavedChanges()||inventoryCleanup.value?.hasUnsavedChanges()||recordTable0.value?.hasUnsavedChanges()||unsaved.value||!!bulkEditor.value?.hasUnsavedChanges(),confirmDiscard});
 const part = (id: string) => props.db.components.find(c => c.id === id);
 const pcName = (id: string) => props.db.pcs.find(p => p.id === id)?.name || id;
-const pcLocation=(pc?:InventoryPC)=>pc?assignment(pc,props.db).label:'Missing PC';
+const installationLabels=computed(()=>locationLabels(props.db));
+const pcLocation=(pc?:InventoryPC)=>pc?assignment(pc,installationLabels.value).label:'Missing PC';
 const catalogLabel=(id:string)=>{const c=part(id);return c?c.model?componentIdentityLabel(c):c.name:id;};
 const stockLabel = (s: StockRecord) => `${catalogLabel(s.componentId)} · ${s.serial || s.assetTag || s.id.slice(0, 8)} · ${stockCounts(s).available} available`;
 const selectedStock = computed(() => props.db.inventory.find(s => s.id === stockId.value));

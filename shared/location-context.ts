@@ -1,13 +1,33 @@
 import {isPCInstallationKind} from './types.ts';
 import type {Database, InstallationLocation, InventoryPC, System} from './types.ts';
-import {locationPath, locationPaths} from './installations.ts';
+import {locationPaths} from './installations.ts';
 
 type Located = Pick<InventoryPC | System, 'installationLocationId' | 'location'>;
 
+// Disambiguate across the whole tree so filtered pickers and display rows agree.
+// Literal paths ending in an ID suffix also need one, e.g. a node named “Twin · b”.
+const controlLabels = new Set([
+  'Unassigned', 'Unassigned PCs', 'Unassigned (clear location)', 'Unlinked', 'Unlinked equipment',
+  'Unlinked locations', 'All locations', 'All installations', 'Top-level location', 'Top level (clear parent)',
+].map(s=>s.toLowerCase()));
+
+export function locationLabels(db:Database) {
+  const paths = locationPaths(db);
+  const normalized = new Map([...paths].map(([id,path])=>[id,path.trim().replace(/\s+/g,' ').toLowerCase()]));
+  const counts = new Map<string,number>();
+  for (const key of normalized.values()) counts.set(key,(counts.get(key)||0)+1);
+  for (const [id,key] of normalized) {
+    if (counts.get(key)! > 1 || controlLabels.has(key) || / · [a-z0-9_-]+$/.test(key)) {
+      paths.set(id,paths.get(id)+' · '+id);
+    }
+  }
+  return paths;
+}
+
 /** Free text is supplemental, never evidence of assignment. */
-export function assignment(record: Located, db: Database, empty = 'Unassigned') {
+export function assignment(record: Located, labels: Map<string,string>, empty = 'Unassigned') {
   const id = record.installationLocationId || '';
-  const path = id && locationPath(id, db);
+  const path = id && labels.get(id);
   return {
     id,
     state: !id ? 'unassigned' : path ? 'assigned' : 'missing',
@@ -17,14 +37,8 @@ export function assignment(record: Located, db: Database, empty = 'Unassigned') 
 }
 
 export function locationChoices(db: Database, include: (l: InstallationLocation) => boolean = () => true) {
-  const paths = locationPaths(db);
-  const counts = new Map<string, number>();
-  const choices = db.installationLocations.filter(include).map(l => {
-    const title = paths.get(l.id)!;
-    counts.set(title, (counts.get(title) || 0) + 1);
-    return {title, value: l.id};
-  });
-  return choices.map(c => counts.get(c.title)! > 1 ? {...c, title: `${c.title} · ${c.value}`} : c);
+  const labels = locationLabels(db);
+  return db.installationLocations.filter(include).map(l=>({title:labels.get(l.id)!,value:l.id}));
 }
 
 // Colons cannot occur in persisted IDs. Keep filter controls out of the ID namespace.
@@ -107,14 +121,18 @@ export function locationReview(db: Database) {
   for (const [path,ids] of paths) {
     if (ids.length > 1) add('Installations · ' + ids.join(', '), 'Duplicate path', path);
   }
-  const discoveries = new Map<string,string>();
+  const discoveries = new Map<string,Set<string>>();
   for (const pc of db.pcs) {
     const record = `PC · ${pc.name} (${pc.id})`;
     if (!pc.installationLocationId && pc.location.trim()) add(record, 'Unassigned with note', pc.location, {collection:'pcs',id:pc.id});
     const empty = pc.locationHistory?.filter(h=>!h.fromId && !h.toId).length;
     if (empty) add(record, 'Empty moves', `${empty} recorded without either assignment ID`);
     for (const entry of pc.inspections || []) {
-      for (const part of entry.discoveries) discoveries.set(part.stockId, entry.locationPath || `Inside ${pc.name}`);
+      for (const part of entry.discoveries) {
+        const candidates = discoveries.get(part.stockId) || new Set<string>();
+        candidates.add(entry.locationPath || `Inside ${pc.name}`);
+        discoveries.set(part.stockId,candidates);
+      }
     }
   }
   for (const system of db.systems) {
@@ -126,7 +144,10 @@ export function locationReview(db: Database) {
     const record = `Stock · ${stock.assetTag || stock.serial || stock.componentId} (${stock.id})`;
     const atHome = stock.quantity - stock.allocations.reduce((n,a)=>n+(a.state==='installed'?a.quantity:0),0);
     if (atHome && !stock.location.trim()) add(record, 'Unknown stock home', `${atHome} units outside PCs, including reservations`);
-    if (stock.location && discoveries.get(stock.id) === stock.location) {
+    const candidates = discoveries.get(stock.id);
+    // The receipt preserves the original PC name even after a rename.
+    if (candidates && stock.location && (candidates.has(stock.location) || stock.history.some(h=>
+      h.action==='receive' && h.pcName && stock.location===`Inside ${h.pcName}`))) {
       add(record, 'Home matches discovery text', stock.location);
     }
   }

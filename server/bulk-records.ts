@@ -9,7 +9,7 @@ import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import type {Database,InstallationLocation,InventoryPC} from '../shared/types.ts';
 import {locationKinds} from '../shared/types.ts';
-import {assignment} from '../shared/location-context.ts';
+import {assignment,locationLabels} from '../shared/location-context.ts';
 import {locationPath,installationLocationIds} from '../shared/installations.ts';
 import type {BulkRequest,BulkPreviewRow,NotesEdit} from '../shared/bulk-records.ts';
 import {prepareInstallationRecord} from './installation-requirements.ts';
@@ -82,6 +82,7 @@ export function buildBulkCandidate(input:BulkRequest,db:Database){
   }
  }
  if(request.collection==='configurations')for(const config of next.configurations)if(config.status==='Approved'&&checkConfiguration(config,next).status==='Conflicts')throw Error(`${config.name}: resolve compatibility conflicts before approval`);
+ const labels=request.collection==='pcs'?locationLabels(db):new Map<string,string>();
  const rows:BulkPreviewRow[]=request.ids.map(id=>{
   if(request.collection==='installationLocations'){
    const before=db.installationLocations.find(l=>l.id===id)!,after=next.installationLocations.find(l=>l.id===id);
@@ -100,7 +101,7 @@ export function buildBulkCandidate(input:BulkRequest,db:Database){
    return {id,changes,name:'name' in before?String(before.name):'componentId' in before?`${db.components.find(c=>c.id===before.componentId)?.name||before.componentId} · ${before.serial||before.assetTag||id}`:id,before:describe(before),after:after?describe(after):'Delete record'};
   }
   const before=db.pcs.find(p=>p.id===id)!,after=next.pcs.find(p=>p.id===id);
-  const describe=(pc:InventoryPC)=>`${pc.name} | ${assignment(pc,db).label} ${pc.installationLocationId ? '('+pc.installationLocationId+')' : ''} | ${pc.lifecycle||'Planning'} | survey: ${pc.hardwareSurvey?.status||'Not recorded'} | assumed configuration: ${db.configurations.find(c=>c.id===pc.hardwareSurvey?.configurationId)?.name||'None'} | evidence: ${pc.hardwareSurvey?.evidence||'None'} | notes: ${pc.notes||'None'}`;
+  const describe=(pc:InventoryPC)=>`${pc.name} | ${assignment(pc,labels).label} ${pc.installationLocationId ? '('+pc.installationLocationId+')' : ''} | ${pc.lifecycle||'Planning'} | survey: ${pc.hardwareSurvey?.status||'Not recorded'} | assumed configuration: ${db.configurations.find(c=>c.id===pc.hardwareSurvey?.configurationId)?.name||'None'} | evidence: ${pc.hardwareSurvey?.evidence||'None'} | notes: ${pc.notes||'None'}`;
   return {id,name:before.name,before:describe(before),after:after?describe(after):'Delete PC record, including its timeline and commissioning snapshots'};
  });
  const affectedIds=new Set<string>();if(request.collection==='installationLocations')for(const id of request.ids)for(const child of installationLocationIds(id,db))affectedIds.add(child);

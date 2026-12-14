@@ -29,11 +29,12 @@ export function savePCRecord(input: unknown, db: Database): InventoryPC {
   if (next.lifecycle === 'Commissioned' && previous?.lifecycle !== 'Commissioned') throw Error('Use Commission PC to capture a validated hardware and software snapshot.');
   if ((next.lifecycle === 'In service') && !next.commissioning) throw Error('Commission this PC before marking it in service.');
   if (next.lifecycle === 'Retired' && pcAllocations(next.id, db).length) throw Error('Remove installed components and release reservations before retiring a PC.');
+  const moveLabel = (id?:string) => id ? `${locationPath(id,db)} (${id})` : 'Unassigned';
   const moved = !!previous && (next.installationLocationId || '') !== (previous.installationLocationId || '');
   if(moved){next.locationHistory??=[];next.locationHistory.push({id:randomUUID(),at:new Date().toISOString(),fromId:previous?.installationLocationId||'',fromPath:locationPath(previous?.installationLocationId||'',db),toId:next.installationLocationId||'',toPath:locationPath(next.installationLocationId||'',db),actor:''});}
   const changed = (['hardwareSurvey', 'name', 'serial', 'location', 'installationLocationId', 'configurationId', 'notes', 'buildSettings', 'lifecycle', 'software'] as const).filter(k => k==='installationLocationId' ? moved : JSON.stringify(next[k]) !== JSON.stringify(previous?.[k]));
   if (!previous) timeline(next, 'register', `Registered ${next.name}.`);
-  else if (changed.length) timeline(next, 'update', changed.map(k => k==='installationLocationId'?`Installation location: ${locationPath(previous.installationLocationId||'',db)||'Unassigned'} → ${locationPath(next.installationLocationId||'',db)||'Unassigned'}`:`${k}: ${JSON.stringify(previous[k])} → ${JSON.stringify(next[k])}`).join('; ').slice(0, 10000));
+  else if (changed.length) timeline(next, 'update', changed.map(k => k==='installationLocationId'?`Installation location: ${moveLabel(previous.installationLocationId)} → ${moveLabel(next.installationLocationId)}`:`${k}: ${JSON.stringify(previous[k])} → ${JSON.stringify(next[k])}`).join('; ').slice(0, 10000));
   if(next.lifecycle==='Parts only'&&previous?.lifecycle!=='Parts only')timeline(next,'parts-only','Marked Parts only. Installed parts and reservations remain assigned until explicitly removed or released.');
   if(previous?.lifecycle==='Parts only'&&next.lifecycle==='Building')timeline(next,'parts-only-rebuild','Returned from Parts only to Building. Validate installed parts and commission again before returning to service.');
   return schemas.pcs.parse(next);
