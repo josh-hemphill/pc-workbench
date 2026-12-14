@@ -142,7 +142,7 @@ inventory:
 id,componentId,tracking,serial,assetTag,quantity,location,condition,notes,allocations,history,supplier,purchaseOrder,reorderLevel,repairReference,supplierReturnReference
 ```
 
-Nested JSON columns: `specs`, `connections`, `versions`, `placements`, `storage`, `software`, `portMappings`, `requirementSnapshot`, `buildSettings`, `allocations`, `history`, `approvalSnapshot`, `approvalHistory`, `commissioning`, `timeline`, `snapshot`, `snapshots`.
+Nested JSON columns: `specs`, `connections`, `versions`, `placements`, `storage`, `software`, `portMappings`, `requirementSnapshot`, `buildSettings`, `allocations`, `history`, `approvalSnapshot`, `approvalHistory`, `commissioning`, `timeline`, `snapshot`, `snapshots`, `hardwareSurvey`, `inspections`, `locationHistory`.
 
 - Serialize empty required arrays as `[]` and an unknown specification object as `{}`. Required `storage` must contain its required fields; `{}` is not valid storage.
 - Blank `buildSettings` becomes `null`. Other blank JSON cells are omitted. Do not write JSON `null` where a non-null optional object/array is expected.
