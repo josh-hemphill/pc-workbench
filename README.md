@@ -81,13 +81,13 @@ CSV headers:
 | --- | --- |
 | requirementsSets.csv | id, name, description, versions |
 | installationLocations.csv | id, name, kind, parentId, requirementSetId, requirementRevision, targetConfigurationId, notes, requirementSnapshot |
-| components.csv | id, name, category, manufacturer, specs, source, verified |
-| systems.csv | id, name, location, description, connections |
+| components.csv | id, name, category, manufacturer, model, family, identityKind, specs, source, verified |
+| systems.csv | id, name, location, description, connections, installationLocationId |
 | configurations.csv | id, name, description, systemId, status, updatedAt, placements, storage, notes, software, portMappings, revision, approvalSnapshot, approvalHistory, requirementSetId, requirementRevision, requirementSnapshot |
-| pcs.csv | id, name, serial, location, configurationId, notes, buildSettings, lifecycle, software, commissioning, timeline, snapshot, snapshots, installationLocationId |
-| inventory.csv | id, componentId, tracking, serial, assetTag, quantity, location, condition, notes, supplier, purchaseOrder, reorderLevel, repairReference, supplierReturnReference, allocations, history |
+| pcs.csv | id, name, serial, location, configurationId, notes, buildSettings, lifecycle, software, commissioning, timeline, snapshot, snapshots, installationLocationId, hardwareSurvey, inspections, locationHistory |
+| inventory.csv | id, componentId, tracking, serial, assetTag, quantity, location, condition, notes, allocations, history, supplier, purchaseOrder, reorderLevel, repairReference, supplierReturnReference |
 
-Nested structures, including specifications, connections, placements, storage, build settings, allocations, history and snapshots, contain JSON, with standard CSV quoting. `verified` is `true` or `false`. IDs are stable, unique within a collection, and contain letters, numbers, hyphens or underscores (up to 80 characters). Export a collection to obtain a working template. Import components and systems, then requirements sets and configurations, then installation locations, PCs and inventory. Refer to `shared/types.ts` and `server/schema.ts` for the full typed format and validation constraints. **movements.csv** is an additional flat, export-only inventory ledger for spreadsheets.
+Nested structures, including specifications, connections, placements, storage, build settings, allocations, history and snapshots, contain JSON, with standard CSV quoting. `verified` is `true` or `false`. IDs are stable, unique within a collection, and contain letters, numbers, hyphens or underscores (up to 80 characters). Export a collection to obtain a working template. For a new workspace, import components and unlinked systems, then requirements sets, configurations and installation locations. Reimport systems with their links, followed by PCs and inventory. For coordinated changes use a whole-workspace backup. Refer to `shared/types.ts` and `server/schema.ts` for the full typed format and validation constraints. **movements.csv** is an additional flat, export-only inventory ledger for spreadsheets.
 
 The backup contains all seven collections, saved transition plans and deleted inventory records when present. Legacy backups with the original five collections are supported and get empty requirements/location collections. In **Data & imports**, choose a JSON backup, validate the replacement counts, then restore it. Every collection and reference is checked together, a safety backup is saved first, and a single SQLite transaction protects the entire restore. If SQLite rollback cannot be confirmed, the server blocks edits with a recovery-required message until restart. Keep independent backup copies outside the application folder. Spreadsheet-safe exports prefix formula-like text with an apostrophe; disable that option for exact CSV round trips.
 
@@ -111,7 +111,17 @@ PC hardware surveys distinguish **Not inspected**, **Partially recorded**, and *
 
 For example, publish “Microscopy controller” revision 1, link the Imaging configuration to it, create “North lab / Imaging room / Bench 02”, and assign PC-01 to that bench. Its actual installed serialized units and bulk allocations appear in the bench and parent-location part lists. Moving the PC moves those installed-part whereabouts without receiving, reallocating or copying stock. Reservations still belong to stock until installed. Assignment changes are recorded in the PC timeline; commissioning snapshots preserve the assigned location path, requirements revision and actual stock identities. Later publication of revision 2 does not change the pinned installations; explicitly selecting a new revision causes a fresh compatibility check and commissioning drift review.
 
-The location detail shows assigned-PC compatibility findings against its pinned requirements. PC editors can independently capture requirements/storage/port mappings rather than following a mutable template. Unassigned PCs retain their existing free-text location field for legacy records and service notes.
+The location detail shows assigned-PC compatibility findings against its pinned requirements. PC editors can independently capture requirements/storage/port mappings rather than following a mutable template. A PC without an installation ID appears as **Unassigned**, even if its location note matches an existing bench. Equipment has its own link and displays **Unlinked** without one. Assigning a PC leaves its plan alone. In the PC editor, choose **Use installation target as plan** to copy the target into the plan explicitly.
+
+### Location suggestions and review
+
+Start typing to reuse a location or enter your own wording. PC and equipment notes suggest installation paths and existing notes. Inspection provenance also suggests earlier reports. Installation names suggest names of the same kind. Stock homes and return destinations suggest existing stock locations. Choosing a text suggestion never moves a PC or links equipment. Use the installation picker for that.
+
+**Data & imports → Review location records** lists notes without links, duplicate paths, unknown stock homes, possible legacy discovery defaults and empty moves. Back up the workspace, then choose **Link installation** for an unassigned PC or unlinked equipment record. Confirm the destination by ID. The original note stays intact. Leave uncertain matches for later. See [conversion and CSV instructions](docs/MIGRATION.md#location-links-and-return-intent).
+
+When importing PCs or equipment through **Data & imports**, omit the assignment column to keep existing links. A blank cell under `installationLocationId` clears the link. Review the link counts and paths before applying. [Import clients must request version 2](docs/MIGRATION.md#location-links-and-return-intent) to get this behavior.
+
+A newly discovered part has no stock home until one is recorded. On removal, choose the recorded home, enter a destination or explicitly mark it unknown. Review the quantity and any lot split before saving. A reservation stays at the stock home. A donor marked **Parts only** can need an active replacement while still holding installed parts and blocking automatic registration.
 
 ## Accessibility audit
 

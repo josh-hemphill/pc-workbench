@@ -1,0 +1,134 @@
+import {isPCInstallationKind} from './types.ts';
+import type {Database, InstallationLocation, InventoryPC, System} from './types.ts';
+import {locationPath, locationPaths} from './installations.ts';
+
+type Located = Pick<InventoryPC | System, 'installationLocationId' | 'location'>;
+
+/** Free text is supplemental, never evidence of assignment. */
+export function assignment(record: Located, db: Database, empty = 'Unassigned') {
+  const id = record.installationLocationId || '';
+  const path = id && locationPath(id, db);
+  return {
+    id,
+    state: !id ? 'unassigned' : path ? 'assigned' : 'missing',
+    label: !id ? empty : path || `Missing installation · ${id}`,
+    note: record.location.trim(),
+  };
+}
+
+export function locationChoices(db: Database, include: (l: InstallationLocation) => boolean = () => true) {
+  const paths = locationPaths(db);
+  const counts = new Map<string, number>();
+  const choices = db.installationLocations.filter(include).map(l => {
+    const title = paths.get(l.id)!;
+    counts.set(title, (counts.get(title) || 0) + 1);
+    return {title, value: l.id};
+  });
+  return choices.map(c => counts.get(c.title)! > 1 ? {...c, title: `${c.title} · ${c.value}`} : c);
+}
+
+// Colons cannot occur in persisted IDs. Keep filter controls out of the ID namespace.
+export const noLink = 'filter:none';
+export function scopeChoices(db: Database, empty: string) {
+  return [{title: 'All locations', value: ''}, {title: empty, value: noLink},
+    ...locationChoices(db).map(c => ({...c, value: 'node:' + c.value}))];
+}
+export function scopeId(value: string | null): string | null {
+  if (!value) return '';
+  if (value === noLink) return null;
+  return value.startsWith('node:') ? value.slice(5) : '';
+}
+export function restoreScope(value: string, db: Database, notify: (message: string) => void) {
+  if (!value || value === noLink) return value;
+  if (db.installationLocations.some(l => l.id === scopeId(value))) return value;
+  notify('The saved location filter is no longer available. Showing all locations.');
+  return '';
+}
+
+export function occupancy(node: InstallationLocation, db: Database) {
+  const direct = db.pcs.filter(pc => pc.installationLocationId === node.id);
+  const current = direct.filter(pc => pc.lifecycle !== 'Retired');
+  const active = current.filter(pc => pc.lifecycle !== 'Parts only');
+  const assignable = isPCInstallationKind(node.kind);
+  return {direct: direct.length, active: active.length, salvage: current.length - active.length,
+    needsPC: assignable && !active.length, canRegister: assignable && !current.length};
+}
+
+export function matchedLocation(pc: InventoryPC, search: string) {
+  const q = search.trim().toLowerCase();
+  if (!q) return '';
+  const hit = (s: string) => s.toLowerCase().includes(q);
+  if (hit(pc.location)) return 'Matched location note';
+  if (pc.locationHistory?.some(h => hit(h.fromPath))) return 'Matched former assignment';
+  if (pc.locationHistory?.some(h => hit(h.toPath))) return 'Matched move history';
+  if (pc.inspections?.some(i => hit(i.reportedLocation) || hit(i.locationPath) || hit(i.evidence))) return 'Matched inspection evidence';
+  if (pc.timeline?.some(e => hit(e.summary))) return 'Matched timeline';
+  return '';
+}
+
+export type LocationField = 'stock' | 'note' | 'reported' | 'name';
+export function locationSuggestions(db: Database, field: LocationField, kind?: InstallationLocation['kind']) {
+  const entries = new Map<string,string>();
+  function add(raw: string) {
+    const text = raw.trim();
+    const key = text.replace(/\s+/g, ' ').toLowerCase();
+    if (text && !entries.has(key) && text.length <= (field === 'reported' ? 1000 : 10000)) entries.set(key, text);
+  }
+  if (field === 'stock') {
+    for (const stock of db.inventory) add(stock.location);
+  } else if (field === 'name') {
+    for (const node of db.installationLocations) if (node.kind === kind) add(node.name);
+  } else {
+    for (const path of locationPaths(db).values()) add(path);
+    for (const pc of db.pcs) {
+      add(pc.location);
+      if (field === 'reported') for (const entry of pc.inspections || []) add(entry.reportedLocation);
+    }
+    for (const system of db.systems) add(system.location);
+  }
+  return [...entries.values()].sort((a,b) => a.localeCompare(b, undefined, {numeric:true}));
+}
+
+export type LocationCandidate = {collection:'pcs'|'systems'; id:string};
+
+/** Review candidates only. A matching path or historical reference cannot establish intent. */
+export function locationReview(db: Database) {
+  const rows: {id:string; record:string; reason:string; detail:string; link?:LocationCandidate}[] = [];
+  function add(record:string, reason:string, detail:string, link?:LocationCandidate) {
+    rows.push({id:link ? link.collection+':'+link.id : String(rows.length),record,reason,detail,link});
+  }
+  const paths = new Map<string, string[]>();
+  for (const [id,path] of locationPaths(db)) {
+    const ids = paths.get(path) || [];
+    ids.push(id);
+    paths.set(path, ids);
+    if (['__unassigned','__unlinked'].includes(id)) add(`Installation · ${id}`, 'Former filter ID', path);
+  }
+  for (const [path,ids] of paths) {
+    if (ids.length > 1) add('Installations · ' + ids.join(', '), 'Duplicate path', path);
+  }
+  const discoveries = new Map<string,string>();
+  for (const pc of db.pcs) {
+    const record = `PC · ${pc.name} (${pc.id})`;
+    if (!pc.installationLocationId && pc.location.trim()) add(record, 'Unassigned with note', pc.location, {collection:'pcs',id:pc.id});
+    const empty = pc.locationHistory?.filter(h=>!h.fromId && !h.toId).length;
+    if (empty) add(record, 'Empty moves', `${empty} recorded without either assignment ID`);
+    for (const entry of pc.inspections || []) {
+      for (const part of entry.discoveries) discoveries.set(part.stockId, entry.locationPath || `Inside ${pc.name}`);
+    }
+  }
+  for (const system of db.systems) {
+    if (!system.installationLocationId && system.location.trim()) {
+      add(`Equipment · ${system.name} (${system.id})`, 'Unlinked with note', system.location, {collection:'systems',id:system.id});
+    }
+  }
+  for (const stock of db.inventory) {
+    const record = `Stock · ${stock.assetTag || stock.serial || stock.componentId} (${stock.id})`;
+    const atHome = stock.quantity - stock.allocations.reduce((n,a)=>n+(a.state==='installed'?a.quantity:0),0);
+    if (atHome && !stock.location.trim()) add(record, 'Unknown stock home', `${atHome} units outside PCs, including reservations`);
+    if (stock.location && discoveries.get(stock.id) === stock.location) {
+      add(record, 'Home matches discovery text', stock.location);
+    }
+  }
+  return rows;
+}

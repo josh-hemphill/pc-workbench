@@ -9,6 +9,7 @@ import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import type {Database,InstallationLocation,InventoryPC} from '../shared/types.ts';
 import {locationKinds} from '../shared/types.ts';
+import {assignment} from '../shared/location-context.ts';
 import {locationPath,installationLocationIds} from '../shared/installations.ts';
 import type {BulkRequest,BulkPreviewRow,NotesEdit} from '../shared/bulk-records.ts';
 import {prepareInstallationRecord} from './installation-requirements.ts';
@@ -90,7 +91,7 @@ export function buildBulkCandidate(input:BulkRequest,db:Database){
   if(request.collection!=='pcs'){
    const before=db[request.collection].find(r=>r.id===id)!,after=next[request.collection].find(r=>r.id===id);
    const describe=(r:typeof before)=>{
-    if('componentId' in r)return `${r.serial||r.assetTag||r.id} | ${r.quantity} units | stock location: ${r.location||'None'} | ${r.condition} | supplier: ${r.supplier||'None'} | reorder level: ${r.reorderLevel||0} | notes: ${r.notes||'None'}`;
+    if('componentId' in r)return `${r.serial||r.assetTag||r.id} | ${r.quantity} units | stock home: ${r.location||'None'} | ${r.condition} | supplier: ${r.supplier||'None'} | reorder level: ${r.reorderLevel||0} | notes: ${r.notes||'None'}`;
     if('manufacturer' in r)return `${r.name} | manufacturer: ${r.manufacturer||'None'} | source: ${r.source||'None'} | ${r.verified?'Verified':'Needs verification'}${request.collection==='components'&&request.action==='edit'&&request.patch.connectors?' | '+describeConnectors(r,request.patch.connectors.kind):''}${request.collection==='components'&&request.action==='edit'&&request.patch.fields?' | '+request.patch.fields.map(edit=>`${componentFieldLabel(edit.path,r)}: ${JSON.stringify(componentFieldValue(r,edit.path))??'Unknown'}`).join(' | '):''}`;
     if('versions' in r)return `${r.name} | description: ${r.description||'None'} | ${r.versions.length} published revisions (unchanged)`;
     return `${r.name} | ${r.status} | revision ${r.revision||0} | description: ${r.description||'None'} | notes: ${r.notes||'None'} | ${r.approvalHistory?.length||0} approved revisions retained`;
@@ -99,7 +100,7 @@ export function buildBulkCandidate(input:BulkRequest,db:Database){
    return {id,changes,name:'name' in before?String(before.name):'componentId' in before?`${db.components.find(c=>c.id===before.componentId)?.name||before.componentId} · ${before.serial||before.assetTag||id}`:id,before:describe(before),after:after?describe(after):'Delete record'};
   }
   const before=db.pcs.find(p=>p.id===id)!,after=next.pcs.find(p=>p.id===id);
-  const describe=(pc:InventoryPC)=>`${pc.name} | ${locationPath(pc.installationLocationId||'',db)||'Unassigned'} | ${pc.lifecycle||'Planning'} | survey: ${pc.hardwareSurvey?.status||'Not recorded'} | assumed configuration: ${db.configurations.find(c=>c.id===pc.hardwareSurvey?.configurationId)?.name||'None'} | evidence: ${pc.hardwareSurvey?.evidence||'None'} | notes: ${pc.notes||'None'}`;
+  const describe=(pc:InventoryPC)=>`${pc.name} | ${assignment(pc,db).label} ${pc.installationLocationId ? '('+pc.installationLocationId+')' : ''} | ${pc.lifecycle||'Planning'} | survey: ${pc.hardwareSurvey?.status||'Not recorded'} | assumed configuration: ${db.configurations.find(c=>c.id===pc.hardwareSurvey?.configurationId)?.name||'None'} | evidence: ${pc.hardwareSurvey?.evidence||'None'} | notes: ${pc.notes||'None'}`;
   return {id,name:before.name,before:describe(before),after:after?describe(after):'Delete PC record, including its timeline and commissioning snapshots'};
  });
  const affectedIds=new Set<string>();if(request.collection==='installationLocations')for(const id of request.ids)for(const child of installationLocationIds(id,db))affectedIds.add(child);

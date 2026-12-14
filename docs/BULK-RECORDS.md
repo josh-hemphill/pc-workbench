@@ -10,7 +10,7 @@ Location kinds are `Site`, `Area`, `Line`, `Station`, `Bench`, `System`, and leg
 
 The name supplies the identifier people use on the floor; room numbers are unnecessary. Levels can be omitted or repeated. Parent-kind sequences are not rigidly enforced, but cycles are rejected. `Station`, `Bench`, and `System` can hold PC assignments. `Site`, `Area`, `Line`, and `Room` group descendants. As before, pinned requirements belong to each explicit assignment location; they are not inherited from a parent.
 
-Room records remain valid for CSV/JSON import and retain their IDs, parents, PC references and captured historical context. To change terminology, filter by Room and bulk-edit the kind to Area. Do not delete/recreate location IDs merely to rename their kind.
+Room records remain valid grouping nodes for CSV/JSON import. Retain their IDs, parents, descendant PC assignments and historical context. Direct PC assignments require a Station, Bench or System, even if that node has children. To change terminology, filter by Room and bulk-edit the kind to Area. Do not delete/recreate location IDs merely to rename their kind.
 
 ## Native data tables and selection
 

@@ -5,11 +5,21 @@ import { installedConfiguration, planDifferences } from './inventory.ts';
 
 /** A readable hierarchy with cycle protection even for not-yet-validated drafts. */
 export function locationPath(id: string, db: Database): string {
+  return buildPath(id, key => db.installationLocations?.find(location => location.id === key));
+}
+
+/** Build a per-view index for pickers and reports, without caching across workspace revisions. */
+export function locationPaths(db: Database) {
+  const nodes = new Map(db.installationLocations.map(l => [l.id, l]));
+  return new Map(db.installationLocations.map(l => [l.id, buildPath(l.id, key => nodes.get(key))]));
+}
+
+function buildPath(id: string, lookup: (id: string) => InstallationLocation | undefined): string {
   const names: string[] = [], visited = new Set<string>();
-  let current = db.installationLocations?.find(location => location.id === id);
+  let current = lookup(id);
   while (current && !visited.has(current.id)) {
     visited.add(current.id); names.unshift(current.name);
-    current = db.installationLocations?.find(location => location.id === current!.parentId);
+    current = lookup(current.parentId);
   }
   return names.join(' / ');
 }
@@ -46,7 +56,7 @@ export function checkLocationPC(pc: InventoryPC, location: InstallationLocation,
   const candidate = { ...actual, requirementSetId: location.requirementSetId || undefined, requirementRevision: location.requirementRevision || undefined, requirementSnapshot: location.requirementSnapshot };
   const report = checkConfiguration(candidate, db);
   const add: (severity: 'error'|'warning', title: string, detail: string) => void = (severity,title,detail) => { report.findings.push({severity,title,detail}); };
-  if (!isPCInstallationKind(location.kind)) add('error','PC location must be a leaf','Assign PCs to a Station, Bench or System, beneath a Site, Area or Line.');
+  if (!isPCInstallationKind(location.kind)) add('error','PC location must be assignable','Assign PCs to a Station, Bench or System.');
   if (!location.requirementSetId) add('warning','Installation requirements not assigned',`${location.name}: select a published requirements revision.`);
   else if (!resolveRequirementVersion(location, db)) add('error','Installation requirements revision missing',`${location.name}: the pinned requirements revision cannot be found.`);
   if (location.targetConfigurationId) {

@@ -13,7 +13,7 @@ The authoritative definitions are [`server/schema.ts`](../server/schema.ts), [`s
 | Record/movement APIs | Apply operational rules, generating inventory history, PC timeline and approval/commissioning records where applicable. | New receipts, reservations, installations and changes after migration. |
 | Legacy CSV startup migration | On first initialization only, reads collection CSV files in the data directory and validates/migrates them into SQLite. Existing files are preserved. | Upgrade an existing PC Workbench workspace, not the preferred Excel ingestion route. |
 
-For JSON replacement, build a complete candidate from an exported backup if existing records must be retained. For CSV, include every field you intend to preserve on each updated record: omitted optional values may disappear or become defaults. Import is not a field-level patch. Never infer that rows missing from an Excel extract should be deleted.
+For JSON replacement, build a complete candidate from an exported backup if existing records must be retained. For CSV, check the [assignment policy](#location-links-and-return-intent) and include every other field you intend to preserve on each updated record. Omitted optional values may disappear or become defaults. Import is not a field-level patch. Never infer that rows missing from an Excel extract should be deleted.
 
 CSV merges cannot rewrite existing stock counts, allocations or movement history, or PC commissioning/timeline history. Use inventory operations for count and allocation changes; use a reviewed whole-workspace restore when replacing historical data intentionally. New IDs can still carry evidenced migration history. Existing PC updates generate timeline entries, and existing configuration updates advance revisions while retaining prior approvals.
 
@@ -121,7 +121,7 @@ Canonical column lists, in export order:
 
 ```text
 components:
-id,name,category,manufacturer,specs,source,verified
+id,name,category,manufacturer,model,family,identityKind,specs,source,verified
 
 systems:
 id,name,location,description,connections,installationLocationId
@@ -136,13 +136,13 @@ installationLocations:
 id,name,kind,parentId,requirementSetId,requirementRevision,targetConfigurationId,notes,requirementSnapshot
 
 pcs:
-id,name,serial,location,configurationId,notes,buildSettings,lifecycle,software,commissioning,timeline,snapshot,snapshots,installationLocationId
+id,name,serial,location,configurationId,notes,buildSettings,lifecycle,software,commissioning,timeline,snapshot,snapshots,installationLocationId,hardwareSurvey,inspections,locationHistory
 
 inventory:
 id,componentId,tracking,serial,assetTag,quantity,location,condition,notes,allocations,history,supplier,purchaseOrder,reorderLevel,repairReference,supplierReturnReference
 ```
 
-Nested JSON columns: `specs`, `connections`, `versions`, `placements`, `storage`, `software`, `portMappings`, `requirementSnapshot`, `buildSettings`, `allocations`, `history`, `approvalSnapshot`, `approvalHistory`, `commissioning`, `timeline`, `snapshot`, `snapshots`.
+Nested JSON columns: `specs`, `connections`, `versions`, `placements`, `storage`, `software`, `portMappings`, `requirementSnapshot`, `buildSettings`, `allocations`, `history`, `approvalSnapshot`, `approvalHistory`, `commissioning`, `timeline`, `snapshot`, `snapshots`, `hardwareSurvey`, `inspections`, `locationHistory`.
 
 - Serialize empty required arrays as `[]` and an unknown specification object as `{}`. Required `storage` must contain its required fields; `{}` is not valid storage.
 - Blank `buildSettings` becomes `null`. Other blank JSON cells are omitted. Do not write JSON `null` where a non-null optional object/array is expected.
@@ -198,7 +198,7 @@ Each lane rule requires `{id,slots}`; optional `{maxLanes,exclusive,disableM2Slo
 
 ### `systems` and equipment connections
 
-R system fields: `{id,name,location,description,connections}`. Location is free text, not an installation node reference. Each connection requires `{id,name,usbA,usbC,ethernet,notes}`; counts are integers 0–10,000. IDs unique within the connection array, maximum 200 connections.
+R system fields: `{id,name,location,description,connections}`. The `location` field holds a free-text note. Optional `installationLocationId` links the equipment to any installation node. Each connection requires `{id,name,usbA,usbC,ethernet,notes}`; counts are integers 0–10,000. IDs unique within the connection array, maximum 200 connections.
 
 Optional `requirements` adds structured port requirements: `{id,kind,quantity}` plus optional `{customType,connector,pinout,protocol,minSpeedMbps,minPowerW,isolated}`. Kind uses the six port kinds above; Custom requires a nonblank `customType`. Connector and pinout describe the required PC-side endpoint. Serial/Parallel/Custom demands use this structured array, not new aggregate CSV columns. Quantity is 0–10,000, minimum speed/power nonnegative, IDs unique within the connection, maximum 1,000 requirements. Interface names, specified connectors/pinouts and protocols are matched after trimming/case normalization; explicit mismatches are conflicts and unrecorded capabilities require review. Use precise, consistent standards (RS-232 versus RS-485); identical DB9 connectors do not prove electrical compatibility. Aggregate USB/Ethernet counts and structured requirements describe the same equipment need; avoid counting both twice when calculating the migration source total.
 
@@ -247,7 +247,7 @@ R: `{id,name,kind,parentId,requirementSetId,requirementRevision,targetConfigurat
 
 ### `pcs` and software
 
-R: `{id,name,serial,location,configurationId,notes}`. `buildSettings` defaults to null; explicitly supply it for a known actual configuration. Serial/location are free text (empty allowed); configuration ID is existing or empty. O: `installationLocationId`, `lifecycle`, `software`, `commissioning`, `timeline`, `snapshot`, `snapshots`.
+R: `{id,name,serial,location,configurationId,notes}`. `buildSettings` defaults to null; explicitly supply it for a known actual configuration. Serial/location are free text (empty allowed); configuration ID is existing or empty. O: `installationLocationId`, `hardwareSurvey`, `inspections`, `locationHistory`, `lifecycle`, `software`, `commissioning`, `timeline`, `snapshot`, `snapshots`, `hardwareSurvey`, `inspections`, `locationHistory`.
 
 Build settings require `{systemId,storage,notes}`, plus optional requirement binding, software and port mappings. These record actual machine settings independently of the template. `buildSettings:null` does not assert that a template is the actual state; resolve the missing evidence before commissioning. Lifecycle enum: Planning/Building/Commissioned/In service/Maintenance/Parts only/Retired. Prefer Building for an observed installed machine awaiting acceptance. Use `Parts only` for a unit awaiting teardown or salvage that still has assigned parts. Existing installed allocations and reservations are preserved and unavailable to other builds until explicitly removed/released. New reserve/install/install-reserved actions are blocked, and the unit is omitted from fleet build picklists. Keep its physical installation/location so remaining parts can be found. A retired PC cannot have any current allocations; select `Retired` only after removal and reservation release. Rebuilding a parts-only unit requires returning to `Building` and a fresh commissioning before service. Do not manufacture commissioning/approval snapshots to satisfy a source label; preserve an unevidenced label in notes and use the actual acceptance workflow.
 
@@ -476,6 +476,29 @@ Before approving or commissioning migrated data, reconcile named endpoint counts
 Use **Installations → Location operations** to reconcile structured assignment and installed/reserved totals, inspect repair conditions, and review vacant destinations. Use **Catalog data** for category-specific core gaps and missing-only bulk fills. Exact PCPartPicker product URLs can be queued for reviewed enrichment or saved HTML ingestion; source evidence is retained in specification notes, changed components stay unverified, and existing values are preserved. See [workflow and API payloads](CATALOG-ENRICHMENT.md). Keep workbook/cell provenance and unresolved topology/wiring exceptions separately; scraped details do not resolve uncertain identity or physical allocation joins.
 
 Production locations do not need a room number or Room level. For example: Site `Plant 1` → Area `B` → Line `2` → Station `4` → System `Camera controller`. Levels may be omitted or repeated according to source needs. Existing Room records retain their IDs and assignments; use previewed bulk type edits to convert them to Area when appropriate. This preserves references and captured historical snapshots. See [bulk actions and native table selection](BULK-RECORDS.md).
+
+### Location links and return intent
+
+On first startup with no initialized SQLite workspace, legacy collection CSVs in the data directory are read once. For an existing workspace, use the import tools. A note alone never assigns a record, even when it matches a path exactly.
+
+1. Export a JSON backup. Create any missing destinations under **Installations**. PCs can use a Station, Bench or System. Equipment can link to any node.
+2. Open **Data & imports → Review location records**. Check each note against the physical record. Choose **Link installation**, verify the path and ID, then confirm. Duplicate paths show distinct IDs. Skip uncertain records. Other findings are informational.
+3. Check the resulting assignments. The original note stays searchable. Linking a PC records a move and installed stock follows the PC. Stock homes and planned configurations stay as they were.
+4. For many mappings, turn off **Spreadsheet-safe exports** for an exact round trip and export a fresh `pcs` or `systems` CSV. Use a CSV editor that treats cell values as text. Keep the complete columns for each reviewed row, set `installationLocationId` to the verified ID and omit rows you want to leave alone. Preview the file, check link counts and changes, then apply. These are replacement rows, not partial edits. Do not copy a note or path into an ID column.
+
+The UI uses version 2 of the CSV import contract. For `POST /api/import/preview` and `POST /api/import/apply`, send `"version": 2` in both JSON bodies alongside `collection` and `csv`. Include the returned token and send the reviewed revision in `If-Match` on apply. The token binds the policy, collection, file and workspace revision. Preview again after an upgrade. Direct `POST /api/pcs/import` and `POST /api/systems/import` accept the same version with `csv` and require `If-Match`.
+
+| Assignment column in a PC or equipment CSV | Version 2 | Version 1 or omitted version |
+|---|---|---|
+| Header absent | Keep an existing link. New records start without one. | Remove the existing link. |
+| Header present, blank cell | Clear the link. | Clear the link. |
+| Nonempty ID | Validate and assign the ID. | Validate and assign the ID. |
+
+Version 1 is deprecated. Responses include a legacy `warning` for PC and system imports. Log it alongside `links.kept`, `links.changed` (includes new links) and `links.cleared`. Rows with no link before or after contribute to none of the counts. Preview rows show affected paths and IDs. Check the preview is valid before relying on its counts. Other columns retain their usual replacement and history protections. Whole-workspace restores and first-start migration do not merge with live assignments.
+
+For a removal through `POST /api/inventory/<id>/action`, send `version: 2`, `action: "remove"`, `allocationId`, `quantity` and a matching pair of `returnIntent` and `destinationLocation`. Use `home` with the exact recorded home, `other` with a nonblank destination, or `unknown` with an empty string. Set `disposition` when changing condition. An omitted destination on a legacy request still defaults to stock home and records the assumption. An explicitly supplied legacy string cannot prove confirmation. Decommissioning still requires a named destination.
+
+If home or condition differs, a bulk return creates a linked lot for the returned quantity. A return to an already unknown home with unchanged condition stays in the same lot. Stock availability still depends on condition and allocation. Inspection provenance and stored paths describe evidence at entry and do not assign a stock home.
 
 ### Equipment location links and consumable stock
 

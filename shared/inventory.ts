@@ -58,7 +58,8 @@ export function checkInstalledPC(pc: InventoryPC, db: Database) {
     }
     if(allocation.state==='installed')for(const binding of new Set([allocation.adapterPlacementId,allocation.controllerPlacementId,...(allocation.coolingConnections||[]).map(c=>c.headerPlacementId),...(allocation.sataDataConnections||[]).flatMap(connection=>[connection.controllerPlacementId,connection.cablePlacementId]),...(allocation.sffConnections||[]).flatMap(connection=>[connection.providerPlacementId,connection.cablePlacementId]),...(allocation.sataPowerConnections||[]).map(connection=>connection.powerProviderPlacementId)]))if(binding&&!providers.exact.has(binding)&&(providers.planned.get(binding)?.length||0)>1)report.findings.push({severity:'error',title:'Ambiguous installed provider binding',detail:'Several installed units match the planned adapter/controller. Record the exact allocation ID in Placement before commissioning.'});
   }
-  if (commissioningDrift(pc,db)) report.findings.push({severity:'warning',title:'Changed since commissioning',detail:'Installed identities, hardware specifications, equipment settings or software differ from the latest accepted snapshot. Validate the changes and commission a new revision.'});
+  const changes = commissioningChanges(pc,db);
+  if (changes.length) report.findings.push({severity:'warning',title:'Changed since commissioning',detail:changes.join(' ') + ' Review against the latest accepted snapshot.'});
   if(pc.installationLocationId) {
     const location=db.installationLocations?.find(location=>location.id===pc.installationLocationId);
     if(!location)report.findings.push({severity:'error',title:'Installation location missing',detail:'The assigned physical installation location no longer exists.'});
@@ -69,18 +70,43 @@ export function checkInstalledPC(pc: InventoryPC, db: Database) {
 }
 
 export function commissioningDrift(pc:InventoryPC,db:Database) {
-  if (!pc.snapshot) return false;
+  return commissioningChanges(pc,db).length > 0;
+}
+
+export function commissioningChanges(pc: InventoryPC, db: Database): string[] {
+  if (!pc.snapshot) return [];
+  const changes: string[] = [];
   const canonical=(value:unknown):string=>JSON.stringify(value,(_key,item)=>item&&typeof item==='object'&&!Array.isArray(item)?Object.fromEntries(Object.entries(item).sort(([a],[b])=>a.localeCompare(b))):item);
   const actual=installedConfiguration(pc,db);
-  if(canonical(installationSnapshot(pc,db)||null)!==canonical(pc.snapshot.installation||null))return true;
-  if (canonical(actual)!==canonical(pc.snapshot.configuration)) return true;
-  if (pc.snapshot.components.some(previous=>canonical(previous)!==canonical(db.components.find(c=>c.id===previous.id)))) return true;
-  if (!actual.requirementSetId && canonical(pc.snapshot.system)!==canonical(db.systems.find(s=>s.id===actual.systemId)||null)) return true;
+  const current = installationSnapshot(pc,db), previous = pc.snapshot.installation;
+  if (current?.locationId !== previous?.locationId) changes.push('PC installation assignment changed.');
+  else if (current && previous) {
+    const {path, ...binding} = current, {path: oldPath, ...oldBinding} = previous;
+    if (path !== oldPath) changes.push('Installation path changed for the same assignment.');
+    if (canonical(binding) !== canonical(oldBinding)) changes.push('Installation requirements or target changed.');
+  }
+  if (canonical(actual)!==canonical(pc.snapshot.configuration)) changes.push('Installed configuration or software changed.');
+  if (pc.snapshot.components.some(previous=>canonical(previous)!==canonical(db.components.find(c=>c.id===previous.id)))) changes.push('Component specifications changed.');
+  if (!actual.requirementSetId) {
+    const system = db.systems.find(s=>s.id===actual.systemId) || null;
+    const accepted = pc.snapshot.system;
+    const normalize = (s: typeof accepted) => s && {...s, installationLocationId:s.installationLocationId || ''};
+    if (canonical(normalize(accepted))!==canonical(normalize(system))) {
+      if (accepted && system) {
+        const keys = ['name','description','connections','location','installationLocationId','id'] as const;
+        const fields = keys.filter(k=> k==='installationLocationId'
+          ? (accepted[k] || '') !== (system[k] || '')
+          : canonical(accepted[k])!==canonical(system[k])).map(k=>
+          k==='location' ? 'location note' : k==='installationLocationId' ? 'installation link' : k);
+        changes.push(`Equipment changed: ${fields.join(', ')}.`);
+      } else changes.push('Equipment reference changed.');
+    }
+  }
   if (pc.snapshot.installedStock) {
     const identities=pcAllocations(pc.id,db).filter(r=>r.allocation.state==='installed').map(({stock,allocation:a})=>({stockId:stock.id,componentId:stock.componentId,serial:stock.serial,assetTag:stock.assetTag,allocationId:a.id,quantity:a.quantity,...mapStorageBindings(a),role:a.role,mount:a.mount,slotId:a.slotId,group:a.group,targetId:a.targetId}));
-    if(canonical(identities)!==canonical(pc.snapshot.installedStock))return true;
+    if(canonical(identities)!==canonical(pc.snapshot.installedStock))changes.push('Installed stock identities changed.');
   }
-  return false;
+  return changes;
 }
 
 /** Group demand by type so separate BOM lines never double-count the same free pool. */

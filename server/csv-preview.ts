@@ -1,51 +1,76 @@
 import { createHash } from "node:crypto";
+import { locationPaths } from "../shared/installations.ts";
 import type { Collection } from "./schema.ts";
 import { decodeCSV, type Store } from "./store.ts";
 import { prepareImportedRecord } from "./import-record.ts";
 
+export type ImportVersion = 1 | 2;
+type LinkedRecord = { id: string; name?: string; installationLocationId?: string };
 export const importToken = (
   collection: Collection,
   csv: string,
   revision: string,
+  version: ImportVersion = 1,
 ) =>
-  createHash("sha256").update(JSON.stringify({ collection, csv, revision }))
+  createHash("sha256").update(JSON.stringify({ collection, csv, revision, version }))
     .digest("hex");
 export function previewImport(
   store: Store,
   collection: Collection,
   csv: string,
+  version: ImportVersion = 1,
 ) {
   const revision = store.revision,
-    token = importToken(collection, csv, revision);
+    token = importToken(collection, csv, revision, version);
+  const linked = collection === "pcs" || collection === "systems";
+  const links = linked ? { kept: 0, changed: 0, cleared: 0 } : undefined;
+  const warning = linked && version === 1
+    ? "Legacy CSV import can clear assignments when the installationLocationId column is absent. Use version 2 to preserve omitted links."
+    : undefined;
+  const paths = linked ? locationPaths(store.db) : undefined;
+  const linkLabel = (id: string) => id
+    ? `${paths?.get(id) || "Missing installation"} (${id})`
+    : (collection === "pcs" ? "Unassigned" : "Unlinked");
   const rows: {
     id: string;
     name: string;
     status: string;
     fields: string;
+    assignment?: string;
     before: unknown;
     after: unknown;
     error: string;
   }[] = [];
   const merged = new Map(
-    (store.db[collection] as { id: string }[]).map((r) => [r.id, r]),
+    (store.db[collection] as LinkedRecord[]).map((r) => [r.id, r]),
   );
   try {
-    const inputs = decodeCSV(collection, csv, store.db.components, store.db.pcs) as {
-      id: string;
-      name?: string;
-    }[];
+    const preserve = linked && version === 2
+      ? new Map([...merged].map(([id, row]) => [id, row.installationLocationId || ""]))
+      : undefined;
+    const inputs = decodeCSV(collection, csv, store.db.components, store.db.pcs, preserve) as LinkedRecord[];
     for (const input of inputs) {
       const before = merged.get(input.id),
         fields = [
           ...new Set([...Object.keys(before ?? {}), ...Object.keys(input)]),
         ].filter((key) =>
-          JSON.stringify((input as Record<string, unknown>)[key]) !==
+          key === "installationLocationId"
+            ? (before?.installationLocationId || "") !== (input.installationLocationId || "")
+            : JSON.stringify((input as Record<string, unknown>)[key]) !==
             JSON.stringify(
               (before as Record<string, unknown> | undefined)?.[key],
             )
         );
       const unchanged = !!before && !fields.length;
+      const from = before?.installationLocationId || "";
+      const to = input.installationLocationId || "";
+      let assignment: string | undefined;
+      if (links) {
+        if (from || to) links[from === to ? "kept" : to ? "changed" : "cleared"]++;
+        assignment = from === to ? linkLabel(to) : `${linkLabel(from)} → ${linkLabel(to)}`;
+      }
       const row = {
+        assignment,
         id: input.id,
         name: input.name || input.id,
         status: before ? (unchanged ? "Unchanged" : "Update") : "Add",
@@ -90,7 +115,7 @@ export function previewImport(
     return {
       valid: true,
       revision,
-      token,
+      token, version, links, warning,
       rows,
       error: "",
       candidate: [...merged.values()],
@@ -99,7 +124,7 @@ export function previewImport(
     return {
       valid: false,
       revision,
-      token,
+      token, version, links, warning,
       rows,
       error: e instanceof Error ? e.message : String(e),
       candidate: [],

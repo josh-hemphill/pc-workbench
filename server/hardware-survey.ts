@@ -1,3 +1,4 @@
+import {occupancy} from '../shared/location-context.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {Database} from '../shared/types.ts';
@@ -16,7 +17,7 @@ export function registerUnsurveyedPCs(input:unknown,db:Database){
  return locationIds.map(id=>{
   const location=db.installationLocations.find(l=>l.id===id);
   if(!location||!isPCInstallationKind(location.kind))throw Error('Choose Station, Bench or System locations.');
-  if(db.pcs.some(pc=>pc.installationLocationId===id&&pc.lifecycle!=='Retired'))throw Error(`${location.name} already has a PC. Open its record instead.`);
+  if(!occupancy(location,db).canRegister)throw Error(`${location.name} already has a PC. Open its record instead.`);
   return savePCRecord({id:randomUUID(),name:`${location.name} PC`.slice(0,200),serial:'',location:'',installationLocationId:id,configurationId:'',notes:'',buildSettings:null,lifecycle:'Planning',hardwareSurvey:survey},db);
  });
 }
